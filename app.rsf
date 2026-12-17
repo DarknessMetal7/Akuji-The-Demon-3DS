@@ -19,9 +19,6 @@ AccessControlInfo:
     - DirectSdmcWrite
     - DirectSaveData
     - DirectHidden
-    - RomFS
-    - SaveData
-    - SdCard
   ServiceAccessControl:
     - APT:U
     - cfg:u
