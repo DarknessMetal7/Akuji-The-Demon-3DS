@@ -34,8 +34,8 @@ AccessControlInfo:
     - Debug
     - DirectSdmc
     - DirectSdmcWrite
-    - DirectSaveData
-    - DirectHidden
+    - SaveData
+    - SdCard
   SystemCallAccess:
     ArbitrateAddress: 34
     Break: 60
