@@ -1,79 +1,56 @@
 # Akuji The Demon 3DS
 
-O jogo **original** *Akuji the Demon* (Buster / E. Hashimoto,
-2001/2002) rodando no Nintendo 3DS, em portugues brasileiro —
-lendo os **arquivos originais do jogo que voce coloca no SD**.
-Nao e remake nem versao inspirada: sprites, mapas, eventos, musica
-e sons sao os do jogo original, decodificados em runtime.
+Versao **redesenhada fiel e embutida no .cia**, em portugues
+brasileiro. **Sem arquivos de dados no SD: instalou, jogou.**
 
-**Nenhum asset do original vai neste repositorio nem no .cia.**
-O .cia e so o motor leitor + traducao pt-BR por cima. Sem os
-arquivos no SD, o jogo mostra uma tela em pt-BR explicando o que
-falta e onde por.
+Arte, mapas, musicas e textos sao proprios (nenhum asset do jogo
+original), recriando a estrutura do classico *Akuji the Demon*
+(Buster, 2001/2002): o demonio rosa Akuji, preso no labirinto
+depois que o heroi roubou seus poderes, precisa achar as
+**6 caveiras de cristal** (cada uma aumenta a vida maxima),
+recuperar os poderes e enfrentar o heroi.
 
-Compativel com Old/New 3DS, 2DS e New 2DS XL (64MB, sem 3D).
-Tela de cima: o jogo em 320x240 igual ao original. Tela de baixo:
-status e comandos em pt-BR.
-
-## O que por no SD (exatamente assim)
-
-Pegue a pasta do jogo original (a que tem `bmp.qda`, `data/`,
-`map/`, `midi/`, `wav/`) e copie o conteudo para `sdmc:/akuji/`:
-
-```
-sdmc:/akuji/bmp.qda            <- arquivo de sprites/imagens
-sdmc:/akuji/data/stage.dat     <- tabela de estagios
-sdmc:/akuji/data/surf000.dat   <- conjuntos de superficies
-sdmc:/akuji/data/spr000.dat    <- conjuntos de sprites
-sdmc:/akuji/data/ev000.dat     <- eventos de cada estagio
-sdmc:/akuji/data/save.dat      <- save original (opcional)
-sdmc:/akuji/map/000.map        <- mapas (todos os .map)
-sdmc:/akuji/midi/              <- musicas .mid originais
-sdmc:/akuji/wav/               <- sons .wav originais
-sdmc:/akuji/lang/en.po         <- texto base (opcional)
-sdmc:/akuji/lang/pt.po         <- traducao pt-BR (a nossa, em lang/)
-sdmc:/akuji/system.ini         <- opcional
-```
-
-Tambem aceita `sdmc:/akuji/assets/` com a mesma estrutura dentro
-(formato do source port em Pascal). Copie **todas** as pastas
-`data/`, `map/`, `midi/` e `wav/` inteiras, nao so os exemplos.
-
-A traducao: copie `lang/pt.po` deste repositorio para
-`sdmc:/akuji/lang/pt.po`. Ela fica por cima do texto original:
-dialogos traduzidos aparecem em pt-BR; o que ainda nao foi
-traduzido aparece no idioma original (nunca trava o jogo).
+## O jogo
+- 16 salas tela-a-tela (320x240) em 5 zonas: Prisao, Caverna,
+  Biblioteca, Torre da Lua e Altar.
+- Poderes na ordem do original: **Fogo** (queima vinhas),
+  **Dash** (toque 2x na direcao), **Wallkick** (pulo na parede),
+  **Nuvem** (avanco no ar), **Morcego** (planar segurando o pulo)
+  e **Fogo Maior** (segure B para carregar).
+- Inimigos: gosmas, morcegos, esqueletos e aranhas.
+- Chefes: Golem de Pedra, Mago da Caverna e o Heroi final.
+  A porta do altar so abre com as 6 caveiras.
+- Placas e dialogos em pt-BR, estatuas que curam e salvam,
+  tela de baixo com status e comandos em pt-BR.
+- Musica (3 temas) e sons sintetizados no aparelho; sem
+  dspfirm o jogo abre silencioso, sem crash.
 
 ## Controles
-- D-Pad/Circle Pad: andar · Cima: interagir (placa/porta)
-- A: pular/confirmar · B/X: fogo · R/Y: avanco aereo
-- Toque 2x na direcao: correr (dash, apos o poder)
-- Pulo encostado na parede: wallkick · Segure A caindo: planar
-- START: pausa · SELECT: salvar e sair (na pausa)
+- D-Pad/Circle Pad: andar - Cima: ler placa / usar estatua
+- A: pular (segure caindo para planar, com o poder Morcego)
+- B/X: fogo (segure para carregar o Fogo Maior)
+- Y/R: avanco aereo Nuvem - Toque 2x: Dash
+- START: pausa - SELECT: salvar
+- Titulo: A novo jogo, Y continuar (se houver save)
 
-Poderes na ordem do original: fogo, fogo+, carga, pulo+ e as
-habilidades Dash, Jump++ (wallkick), Cloud (avanco aereo) e Bat
-(planar). Estatuas salvam no `data/save.dat` original.
+O save e um arquivinho opcional (`sdmc:/akuji3ds-save.bin`);
+sem ele o jogo funciona igual, so nao continua depois.
 
 ## Build
 GitHub Actions (devkitARM) gera `.3dsx`, `.smdh` e `.cia`
-(UniqueId 0xFF407). Instale o `.cia` pelo FBI ou rode o `.3dsx`
-pelo Homebrew Launcher. **Desinstale a versao antiga antes** de
-instalar a nova.
+(UniqueId 0xFF407, 64MB: Old/New 3DS, 2DS e New 2DS XL, sem 3D).
+Instale o `.cia` pelo FBI (**desinstale a versao antiga antes**)
+ou rode o `.3dsx` pelo Homebrew Launcher. Banner com
+**By DarknessMetal7**.
 
-O CI tambem roda o teste do motor no PC com dados **sinteticos**
-(`tools/dados_sinteticos.py` + `tools/teste_host.c`): nenhum
-arquivo do original e usado no teste nem no build.
+O CI tambem compila e roda o teste do motor no PC
+(`tools/teste_host.c`): titulo, intro, andar, trocar de sala.
 
 ## Estado honesto
-Formatos decodificados: QDA0/BMP, mapas, stage/surf/spr/ev,
-programas de evento (dialogo, flags, trocar estagio, salvar,
-som, musica), save original de 4580 bytes, MIDI e WAV.
-O comportamento de cada um dos 81 tipos de entidade e generico
-(patrulha/persegue/pickup) e nao a traducao linha a linha dos
-handlers originais; animacoes de sprite por tipo sao aproximadas.
-Ou seja: roda os dados originais e e jogavel de ponta a ponta,
-mas ainda nao e 100% identico em cada inimigo/chefe. Isso so da
-pra fechar testando com os arquivos originais no 3DS real.
+E um redesenho fiel feito do zero, nao o codigo/assets do
+original: o mapa e uma recriacao compacta (16 salas) com a
+mesma progressao de poderes, caveiras e chefes, nao sala por
+sala do original. Build verde e teste no 3DS real confirmam
+abertura, banner/icone no HOME e a travessia completa.
 
 By DarknessMetal7
