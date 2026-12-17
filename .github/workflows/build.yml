@@ -47,8 +47,11 @@ jobs:
         run: |
           apt-get update -qq && apt-get install -y -qq wget unzip > /dev/null
           wget -q https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18.4/makerom-v0.18.4-ubuntu_x86_64.zip -O makerom.zip
-          wget -q https://github.com/3DSGuy/Project_CTR/releases/download/bannertool-v1.2.1/bannertool-v1.2.1-ubuntu_x86_64.zip -O bannertool.zip
-          unzip -o -q makerom.zip && unzip -o -q bannertool.zip
+          wget -q https://github.com/diasurgical/bannertool/releases/download/1.2.0/bannertool.zip -O bannertool.zip
+          mkdir -p tools && unzip -o -q makerom.zip -d tools && unzip -o -q bannertool.zip -d tools
+          find tools -type f | sort
+          cp "$(find tools -type f -name makerom | head -n1)" ./makerom
+          cp "$(find tools -type f -name bannertool | grep -i linux | head -n1)" ./bannertool
           chmod +x makerom bannertool
           ls -l makerom bannertool
       - name: Compilar 3DSX
