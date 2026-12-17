@@ -1,0 +1,70 @@
+name: Build 3DS
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    env:
+      DEVKITPRO: /opt/devkitpro
+      DEVKITARM: /opt/devkitpro/devkitARM
+    steps:
+      - uses: actions/checkout@v4
+      - name: Gerar BGM e banner.wav
+        run: |
+          python3 - << 'PY'
+          import wave,struct,math,os,random
+          os.makedirs('romfs',exist_ok=True)
+          sr=22050;beat=60/112;dur=8*4*beat
+          bass=[73.42,73.42,87.31,98.0,73.42,73.42,110.0,98.0]
+          mel=[293.66,349.23,440.0,523.25,587.33,523.25,440.0,349.23]
+          random.seed(7)
+          w=wave.open('romfs/bgm.wav','wb');w.setnchannels(1);w.setsampwidth(2);w.setframerate(sr)
+          frames=bytearray()
+          for i in range(int(sr*dur)):
+              t=i/sr;bar=int(t/(4*beat))%8;step=int(t/(beat/2))%8
+              ph=(t%(beat/2))/(beat/2);env=max(0.0,1-ph*0.7)
+              v=0.32*math.sin(2*math.pi*bass[bar]*t)+0.14*math.sin(4*math.pi*bass[bar]*t)
+              v+=0.13*env*math.sin(2*math.pi*mel[step]*t)
+              bp=t%beat
+              if bp<0.09: v+=0.25*(1-bp/0.09)*math.sin(2*math.pi*65*t)
+              if beat/2<=bp<beat/2+0.05: v+=0.10*(1-(bp-beat/2)/0.05)*random.uniform(-1,1)
+              v=max(-0.9,min(0.9,v))
+              frames+=struct.pack('<h',int(v*32767))
+          w.writeframes(bytes(frames));w.close()
+          w=wave.open('banner.wav','wb');w.setnchannels(2);w.setsampwidth(2);w.setframerate(44100)
+          frames=bytearray()
+          for i in range(44100*3):
+              t=i/44100;env=min(1,t*4)*max(0,1-t/3)
+              v=env*(0.25*math.sin(2*math.pi*146.83*t)+0.18*math.sin(2*math.pi*220*t)+0.12*math.sin(2*math.pi*293.66*t))
+              s=int(max(-0.9,min(0.9,v))*32767)
+              frames+=struct.pack('<hh',s,s)
+          w.writeframes(bytes(frames));w.close()
+          PY
+      - name: Instalar makerom e bannertool
+        run: |
+          apt-get update -qq && apt-get install -y -qq wget unzip > /dev/null
+          wget -q https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18.4/makerom-v0.18.4-ubuntu_x86_64.zip -O makerom.zip
+          wget -q https://github.com/3DSGuy/Project_CTR/releases/download/bannertool-v1.2.1/bannertool-v1.2.1-ubuntu_x86_64.zip -O bannertool.zip
+          unzip -o -q makerom.zip && unzip -o -q bannertool.zip
+          chmod +x makerom bannertool
+          ls -l makerom bannertool
+      - name: Compilar 3DSX
+        run: |
+          export PATH=$DEVKITPRO/tools/bin:$DEVKITARM/bin:$PATH
+          make -j2
+          ls -lh AkujiTheDemon3DS.3dsx AkujiTheDemon3DS.elf
+      - name: Gerar CIA
+        run: |
+          ./bannertool makebanner -i banner.png -a banner.wav -o banner.bnr
+          ./bannertool makesmdh -s "Akuji The Demon 3DS" -l "Akuji The Demon 3DS" -p "DarknessMetal7" -i icon.png -o icon.icn
+          ./makerom -f cia -o AkujiTheDemon3DS.cia -elf AkujiTheDemon3DS.elf -rsf app.rsf -icon icon.icn -banner banner.bnr -exefslogo -target t -romfs romfs
+          ls -lh AkujiTheDemon3DS.cia
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AkujiTheDemon3DS
+          path: |
+            AkujiTheDemon3DS.3dsx
+            AkujiTheDemon3DS.cia
