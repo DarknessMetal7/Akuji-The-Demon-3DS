@@ -52,7 +52,7 @@ jobs:
           find tools -type f | sort
           cp "$(find tools -type f -name makerom | head -n1)" ./makerom
           cp "$(find tools -type f -name bannertool | grep linux-x86_64 | head -n1)" ./bannertool
-          chmod +x makerom bannertool
+          wget -q https://github.com/dnasdw/3dstool/releases/download/v1.2.6/3dstool_linux_x86_64.tar.gz -O 3dstool.tar.gz && mkdir -p tools3ds && tar -xzf 3dstool.tar.gz -C tools3ds && cp "$(find tools3ds -type f -name 3dstool | head -n1)" ./3dstool && chmod +x makerom bannertool 3dstool
           ls -l makerom bannertool
       - name: Compilar 3DSX
         run: |
@@ -63,7 +63,7 @@ jobs:
         run: |
           ./bannertool makebanner -i banner.png -a banner.wav -o banner.bnr
           ./bannertool makesmdh -s "Akuji The Demon 3DS" -l "Akuji The Demon 3DS" -p "DarknessMetal7" -i icon.png -o icon.icn
-          ./makerom -f romfs -o romfs.bin -romfs romfs && ./makerom -f cia -o AkujiTheDemon3DS.cia -elf AkujiTheDemon3DS.elf -rsf app.rsf -icon icon.icn -banner banner.bnr -exefslogo -target t -romfs romfs.bin
+          ./3dstool -cvtf romfs romfs.bin --romfs-dir romfs && ./makerom -f cia -o AkujiTheDemon3DS.cia -elf AkujiTheDemon3DS.elf -rsf app.rsf -icon icon.icn -banner banner.bnr -exefslogo -target t -romfs romfs.bin
           ls -lh AkujiTheDemon3DS.cia
       - uses: actions/upload-artifact@v4
         with:
