@@ -1,0 +1,125 @@
+BasicInfo:
+  Title: "Akuji The Demon 3DS"
+  CompanyCode: "00"
+  ProductCode: "CTR-P-AKUJ"
+  ContentType: Application
+  Logo: Nintendo
+TitleInfo:
+  UniqueId: 0xA3D5
+  Category: Application
+  CardDevice: NorFlash
+Option:
+  UseOnSD: true
+  EnableCrypt: false
+  EnableCompress: true
+AccessControlInfo:
+  FileSystemAccess:
+    - CategoryFileSystemTool
+    - Debug
+    - DirectSdmc
+    - DirectSdmcWrite
+    - DirectSaveData
+    - DirectHidden
+    - RomFS
+    - SaveData
+    - SdCard
+  ServiceAccessControl:
+    - APT:U
+    - cfg:u
+    - dsp::DSP
+    - fs:USER
+    - gsp::Gpu
+    - hid:USER
+    - ptm:u
+  IORegisterMapping:
+    - 0x1ec00000-0x1ec7ffff
+  IOMemoryMapping:
+    - 0x1ff00000-0x1fffffff
+  SystemCallAccess:
+    ControlMemory: 0x01
+    QueryMemory: 0x02
+    ExitProcess: 0x03
+    GetProcessAffinityMask: 0x04
+    SetProcessAffinityMask: 0x05
+    GetProcessIdealProcessor: 0x06
+    SetProcessIdealProcessor: 0x07
+    CreateThread: 0x08
+    ExitThread: 0x09
+    SleepThread: 0x0a
+    GetThreadPriority: 0x0b
+    SetThreadPriority: 0x0c
+    GetThreadAffinityMask: 0x0d
+    SetThreadAffinityMask: 0x0e
+    GetThreadIdealProcessor: 0x0f
+    SetThreadIdealProcessor: 0x10
+    GetCurrentProcessorNumber: 0x11
+    Run: 0x12
+    CreateMutex: 0x13
+    ReleaseMutex: 0x14
+    CreateSemaphore: 0x15
+    ReleaseSemaphore: 0x16
+    CreateEvent: 0x17
+    SignalEvent: 0x18
+    ClearEvent: 0x19
+    CreateTimer: 0x1a
+    SetTimer: 0x1b
+    CancelTimer: 0x1c
+    ClearTimer: 0x1d
+    CreateMemoryBlock: 0x1e
+    MapMemoryBlock: 0x1f
+    UnmapMemoryBlock: 0x20
+    CreateAddressArbiter: 0x21
+    ArbitrateAddress: 0x22
+    CloseHandle: 0x23
+    WaitSynchronization1: 0x24
+    WaitSynchronizationN: 0x25
+    SignalAndWait: 0x26
+    DuplicateHandle: 0x27
+    GetSystemTick: 0x28
+    GetHandleInfo: 0x29
+    GetSystemInfo: 0x2a
+    GetProcessInfo: 0x2b
+    GetThreadInfo: 0x2c
+    ConnectToPort: 0x2d
+    SendSyncRequest1: 0x2e
+    SendSyncRequest2: 0x2f
+    SendSyncRequest3: 0x30
+    SendSyncRequest4: 0x31
+    OpenProcess: 0x32
+    OpenThread: 0x33
+    GetProcessId: 0x34
+    GetThreadId: 0x35
+    GetResourceLimit: 0x36
+    GetResourceLimitCurrentValues: 0x37
+    GetResourceLimitLimitValues: 0x38
+    GetThreadContext: 0x39
+    Break: 0x3a
+    OutputDebugString: 0x3b
+    ControlPerformanceCounter: 0x3c
+  KernelFlags:
+    HandleTableSize: 0x200
+    MemoryType: Application
+    IdealProcessor: 0
+    AffinityMask: 1
+    Priority: 16
+    MaxCpu: 0x9e
+    DisableDebug: false
+    EnableL2Cache: true
+    CpuSpeed: 804MHz
+    EnableL2CacheNew3ds: true
+    Enable804MHz: true
+    MemoryMode: 6
+    New3dsMemoryMode: 3
+    ResourceLimitCategory: Application
+SystemControlInfo:
+  SaveDataSize: 128KB
+  StackSize: 0x40000
+  RemasterVersion: 0
+  Dependency:
+    fs: 0x0004013000001c02
+    hid: 0x0004013000001d02
+    dsp: 0x0004013000001e02
+    cfg: 0x0004013000001702
+    ptm: 0x0004013000002202
+    gsp: 0x0004013000001b02
+    apt: 0x0004013000001802
