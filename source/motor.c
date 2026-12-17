@@ -5,7 +5,10 @@
    ordem fogo/dash/wallkick/nuvem/morcego, chefes e o heroi final.
    Sem arquivos de dados no SD: instalou, jogou. Save opcional em
    sdmc:/akuji3ds-save.bin (se nao der pra gravar, joga igual).
-   Framebuffer 320x240, salas tela-a-tela como o original. */
+   Framebuffer 400x240 nativo (tela de cima cheia, sem barras):
+   salas 320x240 como o original, centradas, com o cenario
+   estendido nas laterais e detalhe pixel a pixel (dithering,
+   grao nos tiles, sombreamento nos sprites). */
 #include "motor.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +16,9 @@
 #include <math.h>
 
 #define TILE 16
+#define MUNDO_W 320 /* largura da sala; tela cheia tem 400 */
+#define OX ((FB_W - MUNDO_W) / 2) /* 40: mundo centrado */
+static int desloc = 0; /* OX ao desenhar o mundo, 0 no fundo/HUD */
 #define COLS 20
 #define ROWS 15
 #define MAXE 12
@@ -28,6 +34,7 @@ static uint32_t C(int r, int g, int b) {
   return ((uint32_t)r << 24) | ((uint32_t)g << 16) | ((uint32_t)b << 8) | 255;
 }
 static void px(int x, int y, uint32_t c) {
+  x += desloc;
   if (x >= 0 && x < FB_W && y >= 0 && y < FB_H) fb[y * FB_W + x] = c;
 }
 static void rect(int x, int y, int w, int h, uint32_t c) {
@@ -61,9 +68,6 @@ static void texto(int x, int y, int esc, uint32_t c, const char *t) {
   }
 }
 static int texto_larg(int esc, const char *t) { return (int)strlen(t) * 4 * esc; }
-static void texto_c(int y, int esc, uint32_t c, const char *t) {
-  texto((FB_W - texto_larg(esc, t)) / 2, y, esc, c, t);
-}
 
 /* ---------- mundo: salas ---------- */
 enum { Z_PRISAO, Z_CAVERNA, Z_BIBLIO, Z_TORRE, Z_ALTAR };
@@ -182,7 +186,7 @@ static int colide(float x, float y, float w, float h) {
 static void entrar_sala(int nova, int lado) {
   sala = nova;
   if (lado == 0) { px_ = 18; py_ = 190; }
-  else if (lado == 1) { px_ = FB_W - 34; py_ = 190; }
+  else if (lado == 1) { px_ = MUNDO_W - 34; py_ = 190; }
   else if (lado == 2) { px_ = 152; py_ = 18; pvy = 1; }
   else if (lado == 3) { px_ = 152; py_ = FB_H - 70; pvy = -7.5f; }
   memset(tiros, 0, sizeof tiros);
@@ -284,219 +288,898 @@ void motor_debug(char *buf, int cap) {
     poderes[3], poderes[4], poderes[5], chefes[0], chefes[1], chefes[2]);
 }
 
-/* ---------- desenho ---------- */
-static const uint32_t ZBG[5][3] = {
- {0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0}};
+/* ---------- desenho: pixel arte detalhada ---------- */
+/* Arte propria desenhada pixel a pixel (sprites em mapas de texto,
+   tiles texturizados e fundos por zona), embutida no executavel.
+   Nenhum asset do jogo original. */
+static uint32_t mistura(uint32_t a, uint32_t b, int t) { /* t 0..255 */
+  int r = (int)(a >> 24) + ((int)(b >> 24) - (int)(a >> 24)) * t / 255;
+  int g = (int)((a >> 16) & 255) + ((int)((b >> 16) & 255) - (int)((a >> 16) & 255)) * t / 255;
+  int bl = (int)((a >> 8) & 255) + ((int)((b >> 8) & 255) - (int)((a >> 8) & 255)) * t / 255;
+  return C(r, g, bl);
+}
+static void pxa(int x, int y, uint32_t c, int alfa) { /* alfa 0..255 */
+  x += desloc;
+  if (x < 0 || x >= FB_W || y < 0 || y >= FB_H || alfa <= 0) return;
+  fb[y * FB_W + x] = mistura(fb[y * FB_W + x], c, alfa > 255 ? 255 : alfa);
+}
+static void rect_a(int x, int y, int w, int h, uint32_t c, int alfa) {
+  for (int j = y; j < y + h; j++) for (int i = x; i < x + w; i++) pxa(i, j, c, alfa);
+}
+static unsigned hash2(int x, int y) {
+  unsigned h = (unsigned)x * 374761393u + (unsigned)y * 668265263u;
+  h = (h ^ (h >> 13)) * 1274126177u;
+  return h ^ (h >> 16);
+}
+static void brilho(int cx, int cy, int raio, uint32_t c, int alfa) {
+  for (int y = cy - raio; y <= cy + raio; y++)
+    for (int x = cx - raio; x <= cx + raio; x++) {
+      int dx = x - cx, dy = y - cy, d2 = dx * dx + dy * dy;
+      if (d2 < raio * raio) pxa(x, y, c, alfa * (raio * raio - d2) / (raio * raio));
+    }
+}
+static void sombra_chao(int cx, int y, int w) {
+  for (int i = -w; i <= w; i++) {
+    int a = 90 - abs(i) * 90 / (w + 1);
+    pxa(cx + i, y, C(8, 4, 16), a);
+    pxa(cx + i, y + 1, C(8, 4, 16), a / 2);
+  }
+}
+static void painel(int x, int y, int w, int h) {
+  rect_a(x + 3, y + 4, w, h, C(0, 0, 0), 110);
+  for (int j = 0; j < h; j++)
+    rect(x, y + j, w, 1, mistura(C(46, 30, 72), C(24, 16, 44), j * 255 / h));
+  rect(x, y, w, 2, C(214, 172, 92)); rect(x, y + h - 2, w, 2, C(140, 104, 52));
+  rect(x, y, 2, h, C(214, 172, 92)); rect(x + w - 2, y, 2, h, C(140, 104, 52));
+  rect(x + 4, y + 4, w - 8, 1, C(120, 90, 160));
+  rect(x + 4, y + h - 5, w - 8, 1, C(90, 64, 130));
+  const int cx[4] = {x + 5, x + w - 8, x + 5, x + w - 8};
+  const int cy[4] = {y + 5, y + 5, y + h - 8, y + h - 8};
+  for (int i = 0; i < 4; i++) { rect(cx[i], cy[i], 3, 3, C(255, 220, 130)); px(cx[i] + 1, cy[i] + 1, C(160, 110, 40)); }
+}
+static void texto_s(int x, int y, int esc, uint32_t c, const char *t) {
+  texto(x + esc, y + esc, esc, C(18, 8, 28), t);
+  texto(x, y, esc, c, t);
+}
+static void texto_cs(int y, int esc, uint32_t c, const char *t) {
+  texto_s((MUNDO_W - texto_larg(esc, t)) / 2, y, esc, c, t);
+}
+
+/* sprites em mapa de texto: '.' = transparente */
+typedef struct { char ch; uint32_t c; } Pal;
+static void blit(int x, int y, const char *const *rows, int h, int w, int flip,
+                 const Pal *pal, int npal, int esc) {
+  for (int r = 0; r < h; r++) {
+    const char *linha = rows[r];
+    for (int col = 0; linha[col] && col < w; col++) {
+      char ch = linha[col];
+      if (ch == '.' || ch == ' ') continue;
+      uint32_t c = 0; int achou = 0;
+      for (int i = 0; i < npal; i++) if (pal[i].ch == ch) { c = pal[i].c; achou = 1; break; }
+      if (!achou) continue;
+      int dx = flip ? (w - 1 - col) : col;
+      /* luz de cima/esquerda: cada subpixel ganha seu tom */
+      for (int sy = 0; sy < esc; sy++) for (int sx = 0; sx < esc; sx++) {
+        int luz = (h - r) * 26 / h + (w - col) * 10 / w
+                + (esc - sy) * 7 / esc + (esc - sx) * 3 / esc;
+        uint32_t c2 = luz > 24 ? mistura(c, C(255, 255, 255), luz - 24)
+                               : mistura(c, C(10, 4, 20), 24 - luz);
+        px(x + dx * esc + sx, y + r * esc + sy, c2);
+      }
+    }
+  }
+}
+#define PALETA(...) (const Pal[]){__VA_ARGS__}, (int)(sizeof((const Pal[]){__VA_ARGS__}) / sizeof(Pal))
+
+/* Akuji: demonio rosa, chifres creme, cabelo magenta, vestido roxo,
+   asinha de morcego e rabo com ponta de espada. 26x22 + pernas. */
+static const char *const AKUJI_CORPO[] = {
+"  YY                  YY",
+" YYYK                KYYY",
+"  YK    KKKKKKKKKK    KY",
+"       KMMMMMMMMMMK",
+"  KK  KMMmmmmmmmmMMK  KK",
+" KPPK KMPPPPPPPPPPMK KPPK",
+" KPPpKMPppppppppppPMKpPPK",
+"  KK  PppppppppppppP  KK",
+"     PpKEEKppppKEEKpP",
+"     PpKEWKppppKWEKpP",
+"     PppBBppppppBBppP",
+"      PpppppKKpppppP",
+"       PppppWWppppP",
+"        PPPPPPPPPP",
+"   A   KVVVVVVVVVVK  pp",
+"  AAA KVvVVGGGGVVvVK pp",
+" AaaA KVvVVVGGVVVvVKpP",
+"  AA  KVVVVVVVVVVVVK",
+"      KvVVVVVVVVVVvK",
+"     KVVVVVVVVVVVVVVK",
+"    KVvVVvVVvVVvVVvVK",
+"    KKKKKKKKKKKKKKKKK",
+};
+static const char *const AKUJI_PERNAS[4][6] = {
+{"      PP        PP","      Pp        pP","      Pp        pP",
+ "     KPPK      KPPK","    KPPPPK    KPPPPK","    KKKKK      KKKKK"},
+{"     PP          PP","    Pp            pP","   Pp              pP",
+ "  KPPK            KPPK"," KPPPPK          KPPPPK"," KKKKK            KKKKK"},
+{"        PP    PP","         Pp  pP","          PppP",
+ "         KPPPPK","        KPPPPPPK","        KKKKKKKK"},
+{"      PP        PP","     Pp          pP","    Pp            pP",
+ "   KPPK          KPPK","  KPPPPK        KPPPPK","  KKKKK          KKKKK"},
+};
+static void desenhar_akuji(int x, int y, int dir, int andando) {
+  /* x,y = canto do sprite 26x28 (pes em y+28) */
+  int passo = andando ? (frame_n / 6) % 3 : 0;
+  int no_ar = !no_chao && estado == EST_JOGO;
+  int bob = andando ? ((frame_n / 6) % 2) : (frame_n / 24) % 2;
+  if (no_ar) bob = 0;
+  /* rabo curvo com ponta de espada, atras */
+  uint32_t rabo = C(217, 95, 146), rabo_d = C(150, 50, 100);
+  int rx = dir > 0 ? x + 2 : x + 23;
+  for (int i = 0; i < 9; i++) {
+    int tx = rx - dir * i, ty = y + 20 - i / 2 + ((frame_n / 8 + i) % 2);
+    rect(tx, ty, 2, 2, i % 2 ? rabo : rabo_d);
+  }
+  int pxp = rx - dir * 10, pyp = y + 14;
+  rect(pxp, pyp, 3, 3, rabo_d); rect(pxp + (dir > 0 ? -2 : 3), pyp + 1, 2, 1, rabo_d);
+  /* asinha batendo quando no ar */
+  if (no_ar && (frame_n / 4) % 2) y -= 1;
+  static const Pal pal[] = {
+    {'K',0},{'Y',0},{'M',0},{'m',0},{'P',0},{'p',0},{'E',0},{'W',0},
+    {'B',0},{'V',0},{'v',0},{'G',0},{'A',0},{'a',0}};
+  Pal p[14]; memcpy(p, pal, sizeof p);
+  p[0].c = C(58, 26, 64);   p[1].c = C(255, 240, 200); p[2].c = C(196, 74, 158);
+  p[3].c = C(140, 44, 116); p[4].c = C(255, 179, 209); p[5].c = C(255, 143, 184);
+  p[6].c = C(40, 16, 48);   p[7].c = C(255, 255, 255); p[8].c = C(255, 110, 160);
+  p[9].c = C(116, 58, 168); p[10].c = C(78, 36, 120);  p[11].c = C(255, 210, 90);
+  p[12].c = C(84, 44, 120); p[13].c = C(140, 92, 180);
+  blit(x, y + bob, AKUJI_CORPO, 22, 26, dir < 0, p, 14, 1);
+  blit(x, y + 22, AKUJI_PERNAS[no_ar ? 3 : passo], 6, 26, dir < 0, p, 14, 1);
+  /* detalhe fino: brilho do cabelo, fivela, vestido e asinha */
+  int yy = y + bob;
+  px(x + 9, yy + 3, C(255, 190, 230)); px(x + 10, yy + 3, C(255, 190, 230));
+  px(x + 15, yy + 3, C(255, 190, 230)); px(x + 8, yy + 4, C(240, 130, 200));
+  px(x + 17, yy + 4, C(240, 130, 200));
+  px(x + 12, yy + 15, C(255, 248, 200)); /* fivela brilhando */
+  if ((frame_n / 16) % 2) { px(x + 8, yy + 18, C(220, 180, 255)); px(x + 17, yy + 20, C(220, 180, 255)); }
+  px(x + (dir > 0 ? 25 : 0), yy + 8, C(255, 210, 235)); /* luz de borda */
+  px(x + (dir > 0 ? 24 : 1), yy + 12, C(255, 190, 225));
+}
+
+/* ---------- fundos por zona ---------- */
+static void tocha(int tx, int ty, int semente) {
+  int f = (frame_n / 5 + semente) % 3;
+  brilho(tx + 2, ty - 6, 26, C(255, 150, 60), 42);
+  rect(tx, ty, 4, 12, C(96, 62, 34));
+  rect(tx - 1, ty + 10, 6, 3, C(70, 44, 24));
+  rect(tx - 2, ty - 3, 8, 4, C(60, 40, 26));
+  /* chama em gota animada */
+  rect(tx - 2, ty - 9 - f, 8, 7, C(255, 120, 28));
+  rect(tx - 1, ty - 12 - f, 6, 5, C(255, 160, 40));
+  rect(tx + 1, ty - 15 - f, 3, 5, C(255, 190, 70));
+  rect(tx, ty - 8, 4, 5, C(255, 226, 130));
+  px(tx + 1, ty - 6, C(255, 252, 220));
+  if ((frame_n + semente * 17) % 23 == 0) px(tx + 2, ty - 18 - f, C(255, 200, 110));
+}
+/* camada extra: neblina, raios, reflexos e miudezas por zona */
+static void fundo_detalhe(int z) {
+  /* neblina baixa em faixas onduladas */
+  for (int f = 0; f < 3; f++) {
+    int base_y = 192 + f * 14;
+    for (int x = 0; x < FB_W; x += 4) {
+      int yy = base_y + (int)(sinf((x + frame_n / 3 + f * 60) * 0.045f) * 3);
+      rect_a(x, yy, 4, 3, C(210, 220, 255), 14 + f * 8);
+    }
+  }
+  /* pendurados no topo: vinhas/correntes nas bordas e no meio */
+  for (int i = 0; i < 7; i++) {
+    int hx = 18 + i * 62 + (hash2(i, z) % 20);
+    int comp = 16 + (hash2(i, z + 9) % 30);
+    for (int j = 0; j < comp; j += 3) {
+      int sway = (int)(sinf((frame_n + j * 4 + i * 50) * 0.05f) * 2);
+      px(hx + sway, 16 + j, z == 1 ? C(70, 170, 96) : C(110, 110, 132));
+      if (j % 9 == 0) px(hx + sway + 1, 16 + j, z == 1 ? C(130, 230, 150) : C(170, 170, 196));
+    }
+  }
+  if (z == 0) { /* raios de luar entrando pela janela gradeada */
+    for (int j = 0; j < 78; j++)
+      rect_a(178 + OX - j / 2, 108 + j, 52, 1, C(170, 190, 255), 20);
+    for (int i = 0; i < 26; i++) /* poeira no raio */
+      pxa(150 + OX + (hash2(i, 51) % 90), 104 + (hash2(i, 53) % 76),
+          C(230, 238, 255), 60 + (i % 3) * 40);
+  } else if (z == 1) { /* pocinhas refletindo os cristais */
+    for (int i = 0; i < 6; i++) {
+      int cx = 36 + i * 66 + (hash2(i, 61) % 20);
+      brilho(cx, 222, 20, i % 2 ? C(120, 240, 255) : C(200, 150, 255), 34);
+      rect_a(cx - 16, 220, 32, 2, C(190, 245, 255), 70);
+      rect_a(cx - 10, 223, 20, 1, C(255, 255, 255), 60);
+    }
+  } else if (z == 2) { /* lamparinas penduradas */
+    for (int i = 0; i < 3; i++) {
+      int cx = 66 + i * 134, f = (frame_n / 5 + i) % 3;
+      rect(cx, 14, 1, 30, C(60, 44, 28));
+      brilho(cx, 52, 34, C(255, 190, 100), 42);
+      rect(cx - 5, 44, 11, 13, C(70, 50, 30));
+      rect(cx - 3, 46, 7, 9, C(255, 196, 96));
+      rect(cx - 1, 47 - f, 3, 6, C(255, 240, 190));
+    }
+  } else if (z == 3) { /* colina da frente, pinheiros e estrela cadente */
+    for (int x = 0; x < FB_W; x++) {
+      int alt = 20 + (int)(sinf(x * 0.017f + 2.0f) * 9);
+      rect(x, 214 - alt, 1, alt, C(18, 24, 56));
+    }
+    for (int i = 0; i < 9; i++) {
+      int tx = 14 + i * 48 + (hash2(i, 71) % 18), ty = 196 + (hash2(i, 73) % 8);
+      for (int j = 0; j < 18; j++) {
+        int larg = 2 + j / 2;
+        rect(tx - larg / 2, ty - 18 + j, larg, 1, C(14, 34, 40));
+      }
+      rect(tx - 1, ty, 3, 6, C(30, 20, 26));
+    }
+    int ciclo = frame_n % 360;
+    if (ciclo < 42) { /* estrela cadente */
+      int sx = 320 - ciclo * 5, sy = 30 + ciclo * 2;
+      for (int k = 0; k < 14; k++) pxa(sx + k * 2, sy - k, C(255, 255, 255), 220 - k * 14);
+    }
+  } else { /* altar: fileiras de velas e raios do vitral */
+    for (int j = 0; j < 84; j++)
+      rect_a(150 + OX + j / 3, 112 + j, 64, 1, C(255, 170, 180), 16);
+    for (int i = 0; i < 10; i++) {
+      int cx = 24 + i * 40 + (hash2(i, 81) % 10), f = (frame_n / 5 + i) % 3;
+      brilho(cx, 210, 15, C(255, 190, 100), 36);
+      rect(cx - 2, 210, 5, 10, C(244, 236, 214));
+      rect(cx - 1, 203 - f, 3, 6, C(255, 180, 70));
+      px(cx, 205 - f, C(255, 250, 220));
+    }
+  }
+  /* brilhos miudos espalhados (mais pixels vivos) */
+  for (int i = 0; i < 46; i++) {
+    int sx = hash2(i, 91 + z) % FB_W, sy = 20 + (hash2(i, 97) % 196);
+    if (((frame_n / 14) + i) % 5 == 0) pxa(sx, sy, C(255, 246, 214), 120);
+  }
+}
 static void fundo(void) {
   int z = SALAS[sala].zona;
-  uint32_t base = z == 0 ? C(38,32,58) : z == 1 ? C(30,44,40) : z == 2 ? C(44,34,24) :
-                  z == 3 ? C(24,30,64) : C(52,24,40);
-  uint32_t tij = z == 0 ? C(44,38,66) : z == 1 ? C(36,52,46) : z == 2 ? C(52,41,28) :
-                 z == 3 ? C(30,37,74) : C(61,30,47);
-  rect(0, 0, FB_W, FB_H, base);
-  for (int y = 0; y < ROWS; y++) for (int x = 0; x < COLS; x++) {
-    if ((x + y) % 2 == 0) rect(x * TILE, y * TILE, TILE, TILE, tij);
-    rect(x * TILE, y * TILE + 15, TILE, 1, base);
-    if ((x + y) % 2) rect(x * TILE + 8, y * TILE, 1, TILE, base);
+  uint32_t topo = z == 0 ? C(26, 22, 48) : z == 1 ? C(16, 30, 30) : z == 2 ? C(34, 24, 18) :
+                  z == 3 ? C(10, 14, 44) : C(40, 16, 34);
+  uint32_t baixo = z == 0 ? C(48, 40, 72) : z == 1 ? C(30, 52, 44) : z == 2 ? C(58, 42, 26) :
+                   z == 3 ? C(38, 44, 92) : C(74, 30, 52);
+  for (int y = 0; y < FB_H; y++) { /* gradiente com dithering */
+    uint32_t c0 = mistura(topo, baixo, y * 255 / FB_H);
+    uint32_t c1 = mistura(topo, baixo, (y + 7 > FB_H ? FB_H : y + 7) * 255 / FB_H);
+    for (int x = 0; x < FB_W; x++) px(x, y, ((x ^ y) & 1) ? c1 : c0);
   }
-  /* janelas com lua na torre/altar, tochas nas outras */
-  if (z >= 3) {
-    for (int i = 0; i < 3; i++) {
-      int wx = 40 + i * 110;
-      rect(wx, 26, 34, 48, C(12,16,44)); rect(wx, 26, 34, 3, C(90,80,60));
-      rect(wx + 15, 26, 3, 48, C(90,80,60));
-      rect(wx + 20, 34, 8, 8, C(240,236,200));
+  if (z == 0) { /* prisao: parede de pedra, janela gradeada, correntes */
+    for (int ty = 0; ty < ROWS; ty++) for (int tx = -3; tx < COLS + 3; tx++) {
+      int bx = OX + tx * TILE + (ty % 2 ? -8 : 0);
+      uint32_t c = mistura(C(52, 46, 78), C(66, 58, 94), (hash2(tx, ty) % 5) * 40);
+      rect(bx + 1, ty * TILE + 1, TILE - 2, TILE - 2, c);
+      rect(bx + 1, ty * TILE + 1, TILE - 2, 2, mistura(c, C(255, 255, 255), 26));
+      if (hash2(tx * 3, ty * 7) % 9 == 0) { /* rachadura */
+        px(bx + 5, ty * TILE + 4, C(30, 26, 48)); px(bx + 6, ty * TILE + 7, C(30, 26, 48));
+        px(bx + 5, ty * TILE + 10, C(30, 26, 48));
+      }
+      for (int i = 0; i < 5; i++) /* grao da pedra */
+        px(bx + 2 + (hash2(tx * 7 + i, ty) % 11), ty * TILE + 3 + (hash2(tx, ty * 7 + i) % 10),
+           i % 2 ? mistura(c, C(255, 255, 255), 34) : mistura(c, C(0, 0, 0), 44));
+      if (ty > 11 && hash2(tx, ty * 5) % 4 == 0) /* musgo embaixo */
+        rect(bx + 3, ty * TILE + 11, 6, 3, C(52, 96, 62));
     }
-  } else {
-    for (int i = 0; i < 3; i++) {
-      int tx = 52 + i * 108, chama = (frame_n / 6 + i) % 3;
-      rect(tx, 52, 4, 14, C(90,60,30));
-      rect(tx - 3, 40 - chama, 10, 12, C(255,140,30));
-      rect(tx - 1, 44 - chama, 6, 8, C(255,220,90));
+    int wx = 132 + OX, wy = 44; /* janela com lua */
+    brilho(wx + 28, wy + 30, 60, C(150, 170, 255), 26);
+    rect(wx - 4, wy - 4, 64, 76, C(70, 62, 96));
+    for (int j = 0; j < 68; j++) rect(wx, wy + j, 56, 1, mistura(C(14, 20, 58), C(52, 64, 120), j * 255 / 68));
+    rect(wx + 36, wy + 8, 13, 13, C(246, 240, 205));
+    rect(wx + 33, wy + 11, 19, 7, C(246, 240, 205));
+    px(wx + 40, wy + 12, C(220, 212, 180)); px(wx + 45, wy + 16, C(220, 212, 180));
+    for (int i = 0; i < 12; i++) px(wx + (hash2(i, 3) % 52), wy + (hash2(i, 9) % 40), C(255, 255, 230));
+    for (int i = 0; i < 4; i++) rect(wx + 6 + i * 14, wy, 3, 68, C(28, 24, 40));
+    rect(wx, wy + 32, 56, 3, C(28, 24, 40));
+    for (int i = 0; i < 2; i++) { /* correntes penduradas */
+      int cx = 44 + OX + i * 224;
+      for (int j = 0; j < 9; j++) {
+        rect(cx + (j % 2), 16 + j * 6, 4, 5, C(96, 96, 112));
+        rect(cx + 1 + (j % 2), 17 + j * 6, 2, 3, C(40, 40, 54));
+      }
+      rect(cx - 2, 70, 8, 6, C(80, 80, 96));
     }
+    tocha(52 + OX, 74, 1); tocha(262 + OX, 74, 2);
+  } else if (z == 1) { /* caverna: estratos, estalactites, cristais */
+    for (int y = 0; y < FB_H; y += 12) {
+      uint32_t c = mistura(C(24, 42, 40), C(44, 66, 56), (hash2(0, y) % 5) * 40);
+      for (int x = 0; x < FB_W; x += 8) {
+        int yy = y + (int)(sinf((x + y * 3) * 0.05f) * 3);
+        rect(x, yy, 8, 12, mistura(c, C(0, 0, 0), (hash2(x, y) % 4) * 22));
+      }
+    }
+    for (int i = 0; i < 14; i++) { /* estalactites */
+      int sx = 12 + i * 30 + (hash2(i, 1) % 12), comp = 18 + (hash2(i, 2) % 30);
+      for (int j = 0; j < comp; j++) {
+        int larg = 9 - j * 8 / comp;
+        rect(sx - larg / 2, 14 + j, larg, 1, mistura(C(58, 84, 74), C(30, 48, 44), j * 255 / comp));
+      }
+      px(sx, 14 + comp, C(190, 240, 230));
+    }
+    for (int i = 0; i < 8; i++) { /* cristais brilhantes */
+      int cx = 30 + i * 54 + (hash2(i, 4) % 18), cy = 196 + (hash2(i, 6) % 16);
+      uint32_t cc = i % 2 ? C(120, 240, 255) : C(200, 150, 255);
+      brilho(cx, cy, 20, cc, 44);
+      rect(cx - 2, cy - 12, 5, 14, cc); rect(cx - 6, cy - 6, 4, 8, mistura(cc, C(0, 0, 0), 60));
+      rect(cx + 4, cy - 8, 4, 10, mistura(cc, C(255, 255, 255), 50));
+      px(cx, cy - 10, C(255, 255, 255));
+    }
+    for (int i = 0; i < 10; i++) { /* cogumelos */
+      int mx = 22 + i * 40 + (hash2(i, 8) % 14), my = 214;
+      rect(mx + 2, my, 3, 6, C(232, 220, 196));
+      rect(mx - 2, my - 4, 11, 5, C(200, 70, 90));
+      px(mx + 1, my - 3, C(255, 240, 230)); px(mx + 5, my - 2, C(255, 240, 230));
+    }
+    tocha(70 + OX, 84, 3); tocha(244 + OX, 84, 4);
+  } else if (z == 2) { /* biblioteca: estantes de livros e velas */
+    for (int s = 0; s < 6; s++) {
+      int sx = 18 + OX - 78 + s * 78;
+      rect(sx - 4, 36, 68, 178, C(58, 38, 22));
+      rect(sx - 4, 36, 68, 5, C(84, 56, 32));
+      for (int pr = 0; pr < 4; pr++) {
+        int py = 48 + pr * 42;
+        int bx = sx;
+        while (bx < sx + 56) {
+          int larg = 5 + (hash2(bx, pr + s * 9) % 5);
+          int alt = 26 + (hash2(bx * 2, pr) % 8);
+          static const uint32_t cores[] = {0, 0, 0, 0, 0, 0};
+          (void)cores;
+          uint32_t c = (uint32_t[]){C(150, 52, 58), C(52, 96, 140), C(62, 140, 84),
+            C(170, 128, 52), C(116, 66, 150), C(176, 96, 52)}[hash2(bx, pr * 3 + s) % 6];
+          rect(bx, py + 34 - alt, larg, alt, mistura(c, C(0, 0, 0), 46));
+          rect(bx, py + 34 - alt, larg, 3, mistura(c, C(255, 255, 255), 40));
+          rect(bx + 1, py + 38 - alt, larg - 2, 2, C(232, 210, 150));
+          bx += larg + 1;
+        }
+        rect(sx - 4, py + 34, 68, 5, C(84, 56, 32));
+      }
+    }
+    rect_a(0, 0, FB_W, FB_H, C(20, 12, 8), 46);
+    for (int i = 0; i < 3; i++) { /* velas */
+      int cx = 56 + OX + i * 104, f = (frame_n / 5 + i) % 3;
+      brilho(cx, 66, 30, C(255, 180, 90), 40);
+      rect(cx - 2, 68, 5, 12, C(244, 236, 214));
+      rect(cx - 1, 60 - f, 3, 7, C(255, 170, 60));
+      px(cx, 62 - f, C(255, 248, 210));
+    }
+  } else if (z == 3) { /* torre: ceu noturno, lua, montanhas, castelo */
+    for (int i = 0; i < 130; i++) {
+      int sx = hash2(i, 11) % FB_W, sy = 16 + (hash2(i, 13) % 150);
+      int tw = ((frame_n / 18) + i) % 4;
+      px(sx, sy, tw ? C(230, 236, 255) : C(140, 150, 210));
+      if (i % 13 == 0) { px(sx - 1, sy, C(160, 170, 230)); px(sx + 1, sy, C(160, 170, 230)); }
+    }
+    brilho(262 + OX, 58, 52, C(220, 228, 255), 40);
+    for (int j = -20; j <= 20; j++) {
+      int larg = (int)(sqrtf(400.0f - j * j));
+      rect(262 + OX - larg, 58 + j, larg * 2, 1, C(248, 242, 210));
+    }
+    rect(250 + OX, 50, 7, 7, C(224, 216, 186)); rect(264 + OX, 62, 9, 9, C(224, 216, 186));
+    rect(254 + OX, 66, 5, 5, C(232, 224, 196));
+    for (int i = 0; i < 4; i++) { /* nuvens passando */
+      int cx = ((hash2(i, 21) % 440) + frame_n / (6 + i * 2)) % 460 - 40;
+      int cy = 44 + i * 26;
+      rect_a(cx, cy, 52, 7, C(90, 100, 160), 70);
+      rect_a(cx + 10, cy - 5, 30, 6, C(90, 100, 160), 60);
+    }
+    for (int x = 0; x < FB_W; x++) { /* montanhas longe */
+      int alt = 44 + (int)(sinf(x * 0.021f) * 16 + sinf(x * 0.007f) * 12);
+      rect(x, 196 - alt, 1, alt, C(30, 36, 78));
+      if ((x % 37) == 0) px(x, 196 - alt + 8, C(255, 220, 150));
+    }
+    rect(28 + OX, 128, 16, 58, C(22, 26, 62)); /* castelo longe */
+    rect(24 + OX, 120, 24, 10, C(22, 26, 62));
+    rect(30 + OX, 106, 12, 16, C(22, 26, 62));
+    px(35 + OX, 100, C(255, 90, 110)); rect(35 + OX, 100, 7, 4, C(255, 90, 110));
+    rect(34 + OX, 140, 4, 6, C(255, 220, 150)); rect(34 + OX, 158, 4, 6, C(255, 220, 150));
+  } else { /* altar: templo, vitral, pilares, estandartes */
+    for (int ty = 0; ty < ROWS; ty++) for (int tx = -3; tx < COLS + 3; tx++) {
+      uint32_t c = mistura(C(66, 36, 56), C(84, 46, 70), (hash2(tx, ty) % 5) * 36);
+      rect(OX + tx * TILE + 1, ty * TILE + 1, TILE - 2, TILE - 2, c);
+    }
+    int vx = 124 + OX, vy = 30; /* vitral */
+    brilho(vx + 36, vy + 44, 66, C(255, 150, 170), 30);
+    rect(vx - 5, vy - 5, 82, 98, C(96, 70, 60));
+    for (int j = 0; j < 88; j++) for (int i = 0; i < 72; i++) {
+      uint32_t c = (i / 12 + j / 14) % 3 == 0 ? C(190, 60, 90) :
+                   (i / 12 + j / 14) % 3 == 1 ? C(90, 80, 190) : C(240, 180, 80);
+      px(vx + i, vy + j, mistura(c, C(30, 16, 40), (hash2(i / 6, j / 6) % 4) * 30));
+    }
+    rect(vx + 26, vy + 18, 20, 20, C(255, 226, 160)); /* lua do vitral */
+    rect(vx + 30, vy + 22, 12, 12, C(190, 60, 90));
+    for (int i = 0; i < 6; i++) rect(vx + i * 14, vy, 2, 88, C(40, 26, 34));
+    for (int i = 0; i < 6; i++) rect(vx, vy + i * 16, 72, 2, C(40, 26, 34));
+    for (int i = 0; i < 2; i++) { /* pilares + estandartes */
+      int pxp = 30 + OX + i * 244;
+      rect(pxp, 30, 18, 190, C(96, 74, 84));
+      rect(pxp - 3, 24, 24, 10, C(130, 102, 110));
+      rect(pxp - 3, 212, 24, 10, C(130, 102, 110));
+      for (int j = 0; j < 8; j++) rect(pxp + 3 + j * 2, 36, 1, 172, C(74, 56, 66));
+      int bx = i ? pxp - 26 : pxp + 22;
+      rect(bx, 40, 22, 58, C(150, 36, 58));
+      rect(bx, 40, 22, 4, C(214, 172, 92));
+      for (int j = 0; j < 10; j++) rect(bx + j, 98 + j, 22 - j * 2, 1, C(150, 36, 58));
+      rect(bx + 8, 56, 6, 6, C(255, 226, 160));
+      rect(bx + 10, 62, 2, 8, C(255, 226, 160));
+    }
+    tocha(84 + OX, 96, 5); tocha(228 + OX, 96, 6);
   }
-  (void)ZBG;
+  fundo_detalhe(z);
+  /* poeira / vagalumes flutuando */
+  for (int i = 0; i < 36; i++) {
+    int dx = (hash2(i, 31) % FB_W + frame_n / (9 + i % 5)) % FB_W;
+    int dy = 40 + (hash2(i, 37) % 170) + (int)(sinf((frame_n + i * 40) * 0.03f) * 4);
+    pxa(dx, dy, C(255, 240, 200), 70 + (i % 3) * 30);
+  }
+  /* vinheta */
+  for (int i = 0; i < 14; i++) {
+    rect_a(0, i, FB_W, 1, C(6, 4, 14), (14 - i) * 7);
+    rect_a(0, FB_H - 1 - i, FB_W, 1, C(6, 4, 14), (14 - i) * 7);
+    rect_a(i, 0, 1, FB_H, C(6, 4, 14), (14 - i) * 6);
+    rect_a(FB_W - 1 - i, 0, 1, FB_H, C(6, 4, 14), (14 - i) * 6);
+  }
 }
+
+/* ---------- tiles texturizados ---------- */
 static void desenhar_tiles(void) {
   int z = SALAS[sala].zona;
-  uint32_t pedra = z == 1 ? C(70,96,84) : z == 2 ? C(110,84,52) : z == 3 ? C(76,88,140) :
-                   z == 4 ? C(120,64,88) : C(92,82,124);
-  uint32_t topo = z == 1 ? C(120,170,130) : z == 2 ? C(170,130,80) : z == 3 ? C(140,160,220) :
-                  z == 4 ? C(200,110,140) : C(150,140,190);
+  uint32_t pedra = z == 1 ? C(66, 92, 80) : z == 2 ? C(104, 78, 50) : z == 3 ? C(72, 84, 136) :
+                   z == 4 ? C(112, 60, 82) : C(88, 78, 118);
+  uint32_t topo = z == 1 ? C(96, 176, 110) : z == 2 ? C(176, 134, 82) : z == 3 ? C(150, 168, 226) :
+                  z == 4 ? C(214, 120, 148) : C(158, 148, 198);
+  uint32_t escuro = mistura(pedra, C(0, 0, 0), 110);
+  /* sombra projetada das plataformas */
   for (int ty = 0; ty < ROWS; ty++) for (int tx = 0; tx < COLS; tx++)
-    if (solido_tile(tx, ty)) {
-      rect(tx * TILE, ty * TILE, TILE, TILE, pedra);
-      rect(tx * TILE, ty * TILE, TILE, 4, topo);
-      rect(tx * TILE, ty * TILE + 12, TILE, 2, C(0,0,0));
-      px(tx * TILE + ((tx * 7 + ty * 3) % 12) + 2, ty * TILE + 7, C(0,0,0));
+    if (solido_tile(tx, ty) && !solido_tile(tx, ty + 1))
+      rect_a(tx * TILE, (ty + 1) * TILE, TILE, 7, C(6, 4, 14), 66);
+  for (int ty = 0; ty < ROWS; ty++) for (int tx = 0; tx < COLS; tx++) {
+    if (!solido_tile(tx, ty)) continue;
+    int x = tx * TILE, y = ty * TILE;
+    int exp_topo = !solido_tile(tx, ty - 1);
+    uint32_t base = mistura(pedra, C(255, 255, 255), (hash2(tx, ty) % 4) * 14);
+    base = mistura(base, C(0, 0, 0), (hash2(tx * 5, ty) % 3) * 16);
+    rect(x, y, TILE, TILE, base);
+    /* fiadas de tijolo/pedra */
+    rect(x, y + 5, TILE, 1, escuro);
+    rect(x, y + 11, TILE, 1, escuro);
+    int junta = (ty % 2) ? 4 : 11;
+    rect(x + junta, y, 1, 5, escuro);
+    rect(x + ((junta + 8) % 16), y + 6, 1, 5, escuro);
+    rect(x + junta, y + 12, 1, 4, escuro);
+    /* grao fino: salpicos claros e escuros pixel a pixel */
+    for (int i = 0; i < 12; i++) {
+      int gx = x + (hash2(tx * 9 + i, ty) % 14) + 1;
+      int gy = y + (hash2(tx, ty * 9 + i) % 14) + 1;
+      px(gx, gy, i % 3 ? mistura(base, C(255, 255, 255), 38 + (i % 4) * 16)
+                       : mistura(base, C(0, 0, 0), 52));
     }
+    /* poros e musgo escorrendo */
+    if (hash2(tx * 17, ty * 3) % 7 == 0)
+      rect(x + 3 + (hash2(tx, ty) % 9), y + 6, 2, 6, mistura(base, C(46, 120, 66), 120));
+    if (hash2(tx * 13, ty * 7) % 11 == 0) {
+      px(x + 4, y + 3, escuro); px(x + 5, y + 6, escuro); px(x + 4, y + 9, escuro);
+      px(x + 6, y + 12, escuro);
+    }
+    if (!solido_tile(tx - 1, ty)) rect(x, y, 2, TILE, mistura(base, C(255, 255, 255), 52));
+    if (!solido_tile(tx + 1, ty)) rect(x + TILE - 2, y, 2, TILE, escuro);
+    if (!solido_tile(tx, ty + 1)) rect(x, y + TILE - 3, TILE, 3, escuro);
+    if (exp_topo) { /* tampo: pedra clara, musgo/grama, flores */
+      rect(x, y, TILE, 4, topo);
+      rect(x, y, TILE, 1, mistura(topo, C(255, 255, 255), 90));
+      rect(x, y + 4, TILE, 1, escuro);
+      if (z == 1 || z == 0) {
+        for (int i = 0; i < 4; i++) {
+          int gx = x + (hash2(tx * 7 + i, ty) % 13) + 1;
+          rect(gx, y - 3 - (hash2(i, tx) % 3), 2, 4, z == 1 ? C(110, 210, 120) : C(90, 150, 100));
+        }
+        if (hash2(tx, ty * 3) % 6 == 0) {
+          px(x + 8, y - 4, C(255, 150, 190)); px(x + 7, y - 3, C(255, 190, 215));
+          px(x + 9, y - 3, C(255, 190, 215)); px(x + 8, y - 3, C(255, 240, 170));
+        }
+      }
+      if (z == 3) for (int i = 0; i < 3; i++) /* neve/brilho lunar */
+        px(x + (hash2(tx + i, ty) % 14) + 1, y + 1, C(255, 255, 255));
+    }
+  }
   const Sala *s = &SALAS[sala];
-  for (int i = 0; i < s->nesp; i++) {
+  for (int i = 0; i < s->nesp; i++) { /* espinhos metalicos */
     Ret r = s->espinhos[i];
-    for (int x = r.x * TILE; x < (r.x + r.w) * TILE; x += 8)
-      for (int k = 0; k < 8; k++) rect(x + k, r.y * TILE + 14 - (k < 4 ? k * 3 : (7 - k) * 3), 1, 2, C(220,220,230));
-  }
-  if (s->vinha_x >= 0 && !vinha_queimada[sala])
-    for (int y = 8 * TILE; y < 14 * TILE; y += 6) {
-      rect(s->vinha_x * TILE + 6, y, 4, 6, C(40,140,60));
-      rect(s->vinha_x * TILE + 1, y + 2, 5, 4, C(60,180,80));
-      rect(s->vinha_x * TILE + 10, y + 3, 5, 4, C(60,180,80));
+    rect(r.x * TILE, (r.y + 1) * TILE - 3, r.w * TILE, 3, C(52, 48, 66));
+    for (int x = r.x * TILE; x < (r.x + r.w) * TILE; x += 8) {
+      for (int k = 0; k < 8; k++) {
+        int alt = k < 4 ? (k + 1) * 3 : (8 - k) * 3;
+        rect(x + k, (r.y + 1) * TILE - 3 - alt, 1, alt, k < 4 ? C(226, 230, 242) : C(150, 156, 178));
+      }
+      px(x + 3, r.y * TILE + 1, C(255, 255, 255));
     }
-  if (sala == 11 && caveiras < 6) {
-    rect(TILE, 8 * TILE, TILE, 6 * TILE, C(90,70,40));
-    for (int i = 0; i < 6; i++)
-      rect(TILE + 4 + (i % 2) * 6, 8 * TILE + 8 + i * 14, 4, 4,
-           i < caveiras ? C(120,240,255) : C(50,50,60));
   }
-  if (s->placa_x >= 0) {
-    rect(s->placa_x * TILE + 2, 12 * TILE + 4, 12, 10, C(140,100,50));
-    rect(s->placa_x * TILE + 7, 13 * TILE, 2, TILE, C(100,70,35));
-    texto(s->placa_x * TILE + 5, 12 * TILE + 6, 1, C(60,40,20), "!");
+  if (s->vinha_x >= 0 && !vinha_queimada[sala]) { /* parede de vinhas */
+    int vx = s->vinha_x * TILE;
+    for (int y = 8 * TILE; y < 14 * TILE; y += 4) {
+      rect(vx + 6 + (int)(sinf(y * 0.14f) * 2), y, 4, 5, C(34, 104, 48));
+      rect(vx + 1, y + 1, 7, 5, C(52, 156, 70));
+      rect(vx + 9, y + 2, 7, 5, C(66, 180, 84));
+      px(vx + 3, y + 2, C(140, 230, 150)); px(vx + 12, y + 3, C(140, 230, 150));
+      if ((y / 4) % 5 == 0) { px(vx + 8, y, C(255, 150, 190)); px(vx + 7, y + 1, C(255, 190, 215)); }
+    }
   }
-  if (s->estatua_x >= 0) {
+  if (sala == 11 && caveiras < 6) { /* porta selada do altar */
+    int dx = TILE;
+    rect(dx - 2, 7 * TILE + 8, TILE + 4, 6 * TILE + 8, C(70, 52, 66));
+    for (int j = 0; j < 6 * TILE; j += 12) {
+      rect(dx, 8 * TILE + j, TILE, 10, mistura(C(112, 78, 46), C(0, 0, 0), (j / 12 % 2) * 36));
+      rect(dx, 8 * TILE + j, TILE, 2, C(150, 108, 62));
+    }
+    rect(dx + 6, 8 * TILE, 4, 6 * TILE, C(70, 70, 84));
+    for (int i = 0; i < 6; i++) {
+      int cy = 8 * TILE + 10 + i * 15;
+      if (i < caveiras) brilho(dx + 8, cy + 3, 11, C(120, 240, 255), 70);
+      rect(dx + 5, cy, 7, 6, i < caveiras ? C(170, 245, 255) : C(52, 48, 62));
+      px(dx + 6, cy + 2, C(20, 40, 60)); px(dx + 9, cy + 2, C(20, 40, 60));
+    }
+  }
+  if (s->placa_x >= 0) { /* placa de madeira */
+    int x = s->placa_x * TILE;
+    sombra_chao(x + 8, 14 * TILE - 1, 9);
+    rect(x + 7, 12 * TILE + 12, 3, TILE + 4, C(92, 62, 34));
+    rect(x, 12 * TILE, 17, 13, C(150, 104, 54));
+    rect(x, 12 * TILE, 17, 2, C(186, 138, 78));
+    rect(x, 12 * TILE + 6, 17, 1, C(110, 74, 38));
+    rect(x, 12 * TILE + 12, 17, 1, C(92, 62, 34));
+    px(x + 2, 12 * TILE + 2, C(70, 48, 26)); px(x + 14, 12 * TILE + 2, C(70, 48, 26));
+    texto_s(x + 7, 12 * TILE + 3, 1, C(255, 240, 190), "!");
+    if ((frame_n / 24) % 2) brilho(x + 8, 12 * TILE + 6, 12, C(255, 220, 140), 30);
+  }
+  if (s->estatua_x >= 0) { /* estatua que cura/salva */
     int ex = s->estatua_x * TILE;
-    rect(ex + 3, 11 * TILE, 10, 12, C(170,170,190));
-    rect(ex + 5, 10 * TILE + 6, 6, 8, C(200,200,220));
-    rect(ex + 1, 13 * TILE, 14, 4, C(120,120,140));
-    if ((frame_n / 20) % 2) texto(ex - 6, 10 * TILE - 8, 1, C(255,240,160), "SALVAR");
+    brilho(ex + 8, 11 * TILE, 30, C(255, 236, 170), 34);
+    sombra_chao(ex + 8, 14 * TILE - 1, 12);
+    rect(ex - 2, 13 * TILE + 8, 20, 8, C(104, 104, 126));
+    rect(ex - 2, 13 * TILE + 8, 20, 2, C(160, 160, 186));
+    rect(ex + 2, 11 * TILE + 6, 12, 22, C(168, 168, 192));      /* manto */
+    rect(ex + 4, 11 * TILE + 6, 3, 22, C(205, 205, 228));
+    rect(ex + 10, 11 * TILE + 8, 3, 20, C(128, 128, 152));
+    rect(ex - 4, 10 * TILE + 10, 7, 14, C(150, 150, 176));      /* asas */
+    rect(ex + 13, 10 * TILE + 10, 7, 14, C(150, 150, 176));
+    rect(ex + 4, 10 * TILE - 2, 8, 9, C(196, 196, 218));        /* cabeca */
+    rect(ex + 3, 10 * TILE - 7, 10, 3, C(255, 226, 140));       /* aureola */
+    px(ex + 6, 10 * TILE + 2, C(90, 90, 116)); px(ex + 10, 10 * TILE + 2, C(90, 90, 116));
+    rect(ex + 6, 11 * TILE + 12, 5, 5, C(255, 150, 190));       /* coracao */
+    if ((frame_n / 20) % 2) texto_s(ex - 8, 9 * TILE + 2, 1, C(255, 240, 170), "SALVAR");
   }
 }
-static void desenhar_akuji(int x, int y, int dir, int andando) {
-  uint32_t rosa = C(255,150,190), rosa2 = C(230,100,150), esc = C(120,40,80);
-  int passo = andando ? (frame_n / 6) % 2 : 0;
-  rect(x - dir * 8, y + 17, 8, 4, rosa2);                    /* rabo */
-  rect(x + (dir > 0 ? -5 : 17), y + 6, 7, 11, esc);          /* asa */
-  rect(x + 3, y + 21, 5, 5 - passo, rosa2);                  /* pernas */
-  rect(x + 11, y + 21, 5, 4 + passo, rosa2);
-  rect(x + 1, y + 10, 17, 12, rosa);                         /* corpo */
-  rect(x + 1, y + 18, 17, 4, C(90,40,120));
-  rect(x + (dir > 0 ? 16 : -2), y + 12, 5, 8, rosa);         /* braco */
-  rect(x, y, 19, 12, rosa);                                  /* cabeca */
-  rect(x - 1, y - 6, 4, 7, C(255,240,200));                  /* chifres */
-  rect(x + 16, y - 6, 4, 7, C(255,240,200));
-  rect(x - 4, y + 3, 4, 6, rosa2);                           /* orelhas */
-  rect(x + 19, y + 3, 4, 6, rosa2);
-  rect(x + 3, y - 2, 13, 4, C(160,60,140));                  /* cabelo */
-  int olho = dir > 0 ? x + 12 : x + 4;
-  rect(olho, y + 5, 4, 5, C(30,10,30));
-  px(olho + 1, y + 6, C(255,255,255)); px(olho + 2, y + 6, C(255,255,255));
-  rect(x + 8, y + 11, 4, 1, esc);
-  rect(x + (dir > 0 ? 15 : 2), y + 9, 3, 3, C(255,110,160)); /* bochecha */
-}
+
+/* ---------- inimigos, chefes e itens (sprites) ---------- */
+static const char *const SPR_GOSMA[] = {
+"......KKKKKK......",
+"...KKGGGGGGGGKK...",
+"..KGGWWGGGGGGGGK..",
+".KGWWGGGGGGGGggGK.",
+".KGGGGGGGGGGGGggK.",
+"KGGGEEGGGGGEEGGggK",
+"KGGGEWGGGGGEWGGggK",
+"KGGGGGGKKKKGGGGggK",
+"KgGGGGGGGGGGGGgggK",
+".KggggggggggggggK.",
+"..KKKKKKKKKKKKKK..",
+};
+static const char *const SPR_MORCEGO[2][12] = {
+{"KK....KKKKKK....KK",
+ "KAAK.KBBBBBBK.KAAK",
+ "KAAAABBBBBBBBKAAAK",
+ ".KAAABEEBBEEBAAAK.",
+ "..KABEWBBWWEBAK...",
+ "...KBBBBBBBBBK....",
+ "....KBKWWKBK......",
+ ".....KBBBBK.......",
+ "......K..K........"},
+{"......KKKKKK......",
+ ".....KBBBBBBK.....",
+ "KK..KBBBBBBBBK..KK",
+ "KAAABEEBBEEBAAAK..",
+ "KAAABEWBBWEBAKAAK",
+ ".KAAABBBBBBAAAK...",
+ "..KAKBKWWKBKAK....",
+ "...K.KBBBBK.K.....",
+ "......K..K........"},
+};
+static const char *const SPR_ESQUELETO[] = {
+"....KKKKKKK....",
+"...KWWWWWWWK...",
+"...KWEEWEEWK...",
+"...KWWWKWWWK...",
+"....KWWWWWK....",
+".....KKKKK.....",
+"..K.KWWWWWK.K..",
+".KWK.WKWKW.KWK.",
+".KWK.KWWWK.KWK.",
+"..K..KKKKK..K..",
+"....KWK.KWK....",
+"....KWK.KWK....",
+"....KWK.KWK....",
+"...KWWK.KWWK...",
+};
+static const char *const SPR_ARANHA[] = {
+"K..K......K..K",
+".K.K.KKKK.K.K.",
+"..KKAAAAAAKK..",
+"K.KAEEAAEEAK.K",
+".KAAAAAAAAAAK.",
+"K.KAAKKKKAAK.K",
+"..KAAAAAAAAK..",
+".K.K.KKKK.K.K.",
+"K..K......K..K",
+};
 static void desenhar_inimigo(Ent *e) {
   int x = (int)e->x, y = (int)e->y;
-  if (e->tipo == 0) { /* gosma */
+  if (e->tipo == 0) {
     int pula = abs((frame_n / 5 + e->t) % 6 - 3);
-    rect(x, y + 8 - pula, 16, 8 + pula, C(80,220,120));
-    rect(x + 3, y + 5 - pula, 3, 4, C(20,60,30));
-    rect(x + 10, y + 5 - pula, 3, 4, C(20,60,30));
-  } else if (e->tipo == 1) { /* morcego */
-    int asa = (frame_n / 4) % 2 ? -4 : 2;
-    rect(x - 6, y + 4 + asa, 8, 4, C(90,60,140));
-    rect(x + 14, y + 4 + asa, 8, 4, C(90,60,140));
-    rect(x + 3, y + 2, 10, 10, C(130,90,190));
-    rect(x + 5, y + 5, 2, 2, C(255,60,60)); rect(x + 10, y + 5, 2, 2, C(255,60,60));
-  } else if (e->tipo == 2) { /* esqueleto */
-    rect(x + 3, y, 10, 9, C(235,230,210));
-    rect(x + 5, y + 3, 2, 3, C(20,20,30)); rect(x + 9, y + 3, 2, 3, C(20,20,30));
-    rect(x + 4, y + 9, 8, 7, C(210,205,190));
-    rect(x + 4, y + 16, 3, 6, C(210,205,190)); rect(x + 9, y + 16, 3, 6, C(210,205,190));
-    rect(x + (e->dir > 0 ? 12 : 0), y + 8, 4, 3, C(180,180,200));
-  } else { /* aranha */
-    for (int i = 0; i < 4; i++) {
-      rect(x - 4, y + 4 + i * 3, 6, 2, C(60,40,80));
-      rect(x + 14, y + 4 + i * 3, 6, 2, C(60,40,80));
-    }
-    rect(x + 2, y + 2, 12, 11, C(100,70,140));
-    rect(x + 5, y + 5, 2, 2, C(255,80,80)); rect(x + 9, y + 5, 2, 2, C(255,80,80));
+    sombra_chao(x + 9, y + 17, 9);
+    blit(x - 1, y + 13 - pula, SPR_GOSMA, 11, 18, e->dir < 0,
+         PALETA({'K', C(24, 74, 42)}, {'G', C(92, 226, 130)}, {'g', C(52, 170, 92)},
+                {'W', C(220, 255, 230)}, {'E', C(18, 54, 30)}), 1);
+  } else if (e->tipo == 1) {
+    blit(x - 2, y, SPR_MORCEGO[(frame_n / 5 + e->t) % 2], 9, 18, px_ < e->x,
+         PALETA({'K', C(40, 26, 66)}, {'B', C(138, 96, 198)}, {'A', C(96, 64, 148)},
+                {'E', C(255, 70, 80)}, {'W', C(255, 255, 255)}), 1);
+  } else if (e->tipo == 2) {
+    int passo = (frame_n / 7 + e->t) % 2;
+    sombra_chao(x + 8, y + 17, 8);
+    blit(x, y + 8 + passo, SPR_ESQUELETO, 14, 15, e->dir < 0,
+         PALETA({'K', C(74, 70, 62)}, {'W', C(240, 234, 214)}), 1);
+    int sx = e->dir > 0 ? x + 14 : x - 6; /* espada enferrujada */
+    rect(sx, y + 10, 3, 12, C(196, 202, 216));
+    rect(sx - 2, y + 20, 7, 2, C(150, 110, 60));
+  } else {
+    int bal = (int)(sinf((frame_n + e->t) * 0.08f) * 2);
+    rect(x + 7, 16, 1, y - 16 + bal, C(200, 200, 220)); /* fio */
+    blit(x, y + bal, SPR_ARANHA, 9, 14, 0,
+         PALETA({'K', C(38, 26, 56)}, {'A', C(112, 78, 154)}, {'E', C(255, 80, 90)}), 1);
   }
 }
+static const char *const SPR_GOLEM[] = {
+".......KKKKKKKKKK.......",
+".....KKSSSSSSSSSSKK.....",
+"....KSSssssssssssSSK....",
+"....KSsEEssssEEsSSK.....",
+"....KSsEEssssEEsSSK.....",
+".....KSSsKKKKsSSK.......",
+"..KKKKSSSSSSSSSSKKKK....",
+".KSSSSKSSCCCCSSKSSSSK...",
+"KSSssSKSCWWWWCSKSssSSK..",
+"KSSssSKSCWCCWCSKSssSSK..",
+"KSSssSKSSCCCCSSKSssSSK..",
+".KSSSKSSSSSSSSSSKSSSK...",
+"..KK.KSssSSSSssSK.KK....",
+"....KSssSSSSssSSK.......",
+"....KSSSKKKKSSSK........",
+"...KSSSK....KSSSK.......",
+"...KSSSK....KSSSK.......",
+"..KSSSSK....KSSSSK......",
+"..KKKKKK....KKKKKK......",
+};
+static const char *const SPR_MAGO[] = {
+".........KKKK.........",
+"........KPPPPK........",
+".......KPPPPPPK.......",
+"......KPPPPPPPPK......",
+".....KKKKKKKKKKKK.....",
+"....KHHHHHHHHHHHHK....",
+"......KFFFFFFFFK......",
+"......KFEEFFEEFK......",
+"......KFFFFBFFFK......",
+".......KFFFFFFK.......",
+"....KKKRRRRRRRRKKK....",
+"..KRRRRRrRRRRrRRRRRK..",
+".KRRrRRRrGGGGrRRRrRK..",
+".KRRrRRRRrGGrRRRRrRK..",
+"..KRRRRRRRRRRRRRRRK...",
+"...KRRrRRRRRRrRRK.....",
+"...KRRrRRRRRRrRRK.....",
+"....KRRRRRRRRRRK......",
+"....KRRrRRRRrRK.......",
+".....KRRRRRRRK........",
+".....KKKKKKKKK........",
+};
+static const char *const SPR_HEROI[] = {
+"......KKKKKKKK......",
+".....KYYYYYYYYK.....",
+"....KYyYYYYYYyYK....",
+"....KFFFFFFFFFFK....",
+"....KFEEFFFFEEFK....",
+"....KFFFFKKFFFFK....",
+".....KFFFFFFFFK.....",
+"..KKKKAAAAAAAAKKKK..",
+".KCCCCKAAWWWWAAKSSSK",
+"KCCcCCKAAWBBWAAKSSsSK",
+"KCCcCCKAAAAAAAAKSSsSK",
+".KCCCKAAKKKKAAAKSSSK",
+"..KK.KAAAAAAAAK.KK..",
+"....KAAaAAAAaAAK....",
+"....KAAaAAAAaAAK....",
+".....KKKKKKKKKK.....",
+"....KDDDK..KDDDK....",
+"....KDDDK..KDDDK....",
+"...KDDDDK..KDDDDK...",
+"...KKKKKK..KKKKKK...",
+};
 static void desenhar_chefe(void) {
   int x = (int)chefe_x, y = (int)chefe_y;
-  if (chefe_id == 0) { /* golem */
-    rect(x, y, 40, 44, C(120,120,135)); rect(x + 6, y - 14, 28, 16, C(140,140,155));
-    rect(x + 11, y - 8, 5, 5, C(255,80,40)); rect(x + 24, y - 8, 5, 5, C(255,80,40));
-    rect(x - 12, y + 4, 12, 30, C(105,105,120)); rect(x + 40, y + 4, 12, 30, C(105,105,120));
-    rect(x + 4, y + 44, 12, 14, C(105,105,120)); rect(x + 24, y + 44, 12, 14, C(105,105,120));
-    rect(x + 14, y + 14, 12, 12, C(255,160,60));
-  } else if (chefe_id == 1) { /* mago */
-    rect(x + 4, y + 12, 24, 38, C(70,40,140));
-    rect(x + 8, y, 16, 14, C(240,200,170));
-    rect(x + 2, y - 12, 28, 6, C(50,30,110)); rect(x + 9, y - 24, 14, 13, C(60,36,130));
-    rect(x + 11, y + 5, 3, 3, C(30,20,60)); rect(x + 19, y + 5, 3, 3, C(30,20,60));
-    rect(x + 28, y - 6, 3, 34, C(140,100,50)); rect(x + 25, y - 12, 9, 9, C(160,240,255));
-  } else { /* heroi */
-    rect(x + 6, y + 14, 22, 34, C(220,225,240));
-    rect(x + 6, y + 14, 22, 10, C(60,90,200));
-    rect(x + 9, y, 16, 15, C(250,210,175));
-    rect(x + 8, y - 4, 18, 6, C(240,200,70));
-    rect(x + 12, y + 6, 3, 3, C(30,40,80)); rect(x + 20, y + 6, 3, 3, C(30,40,80));
-    rect(x - 8, y + 16, 12, 26, C(200,60,60));
-    rect(x + 28, y + 10, 4, 30, C(230,235,245)); rect(x + 26, y + 8, 8, 4, C(240,200,70));
-    rect(x + 8, y + 48, 7, 12, C(80,80,110)); rect(x + 20, y + 48, 7, 12, C(80,80,110));
+  sombra_chao(x + 20, 14 * TILE - 2, 20);
+  if (chefe_id == 0) {
+    blit(x - 16, y + 1, SPR_GOLEM, 19, 24, px_ < chefe_x,
+         PALETA({'K', C(44, 46, 60)}, {'S', C(142, 146, 164)}, {'s', C(104, 108, 126)},
+                {'E', C(255, 96, 48)}, {'C', C(255, 170, 70)}, {'W', C(255, 240, 190)}), 3);
+  } else if (chefe_id == 1) {
+    brilho(x + 16, y + 16, 34, C(160, 120, 255), 36);
+    blit(x - 8, y - 24, SPR_MAGO, 21, 22, px_ < chefe_x,
+         PALETA({'K', C(36, 24, 62)}, {'P', C(96, 58, 168)}, {'H', C(64, 38, 120)},
+                {'F', C(244, 204, 172)}, {'E', C(36, 24, 62)}, {'B', C(190, 130, 96)},
+                {'R', C(84, 48, 150)}, {'r', C(60, 34, 112)}, {'G', C(255, 210, 90)}), 3);
+    int cx = px_ < chefe_x ? x - 14 : x + 52; /* cajado com cristal */
+    rect(cx, y - 20, 3, 58, C(140, 100, 54));
+    brilho(cx + 1, y - 18, 16, C(140, 240, 255), 80);
+    rect(cx - 3, y - 24, 9, 11, C(150, 240, 255));
+    px(cx, y - 21, C(255, 255, 255));
+  } else {
+    blit(x - 12, y + 2, SPR_HEROI, 20, 21, px_ < chefe_x,
+         PALETA({'K', C(52, 44, 66)}, {'Y', C(246, 206, 84)}, {'y', C(214, 168, 54)},
+                {'F', C(252, 214, 178)}, {'E', C(40, 52, 96)}, {'A', C(226, 232, 246)},
+                {'a', C(176, 186, 212)}, {'W', C(96, 130, 220)}, {'B', C(255, 220, 110)},
+                {'C', C(206, 62, 70)}, {'c', C(164, 42, 54)}, {'S', C(214, 220, 234)},
+                {'s', C(160, 168, 190)}, {'D', C(84, 84, 116)}), 3);
   }
-  /* barra do chefe */
-  rect(60, 26, 200, 8, C(40,20,30));
-  rect(61, 27, 198 * chefe_hp / chefe_max, 6, C(255,70,70));
+  for (int i = 0; i < 10; i++) { /* faiscas ao redor do chefe */
+    int sx = x - 14 + (hash2(i, frame_n / 9) % 72);
+    int sy = y - 18 + (hash2(i, frame_n / 9 + 40) % 66);
+    if (((frame_n / 7) + i) % 3 == 0) pxa(sx, sy, C(255, 226, 170), 150);
+  }
+  /* barra do chefe ornamentada */
+  const char *nome = chefe_id == 0 ? "GOLEM DE PEDRA" : chefe_id == 1 ? "MAGO DA CAVERNA" : "O HEROI";
+  painel(56, 38, 208, 24);
+  texto_cs(43, 1, C(255, 230, 190), nome);
+  rect(64, 53, 192, 5, C(52, 24, 36));
+  int larg = 190 * chefe_hp / chefe_max;
+  for (int i = 0; i < larg; i++)
+    rect(65 + i, 54, 1, 3, mistura(C(255, 92, 92), C(255, 180, 90), i * 255 / 190));
 }
+static const char *const SPR_CAVEIRA[] = {
+"...KKKKKK...",
+"..KCCCCCCK..",
+".KCWCCCCCCK.",
+".KCCKKKCCCK.",
+"KCCKEEKKEECK",
+"KCCKEEKKEECK",
+".KCCCCKKCCK.",
+".KcCCCCCCCcK",
+"..KcCKCKCcK.",
+"...KKKKKK...",
+};
+static const char *const SPR_CORACAO[] = {
+".KKK...KKK.",
+"KRRRK.KRRRK",
+"KRWRRKRRRRK",
+"KRRRRRRRRrK",
+".KRRRRRRrK.",
+"..KRRRRrK..",
+"...KRRrK...",
+"....KrK....",
+".....K.....",
+};
 static void desenhar_item(const Item *it) {
-  int x = it->x * TILE, y = it->y * TILE + ((frame_n / 10) % 2 ? -2 : 0);
-  if (it->tipo == 0) { /* caveira de cristal */
-    rect(x + 3, y + 2, 10, 9, C(170,245,255));
-    rect(x + 5, y + 5, 2, 3, C(20,60,90)); rect(x + 9, y + 5, 2, 3, C(20,60,90));
-    rect(x + 5, y + 11, 6, 3, C(140,220,240));
-    px(x + 4, y + 3, C(255,255,255));
+  int x = it->x * TILE, y = it->y * TILE + ((frame_n / 12) % 2 ? -2 : 0);
+  if (it->tipo == 0) {
+    brilho(x + 8, y + 6, 20, C(130, 235, 255), 58);
+    blit(x + 1, y, SPR_CAVEIRA, 10, 12, 0,
+         PALETA({'K', C(38, 96, 128)}, {'C', C(176, 246, 255)}, {'c', C(120, 214, 242)},
+                {'W', C(255, 255, 255)}, {'E', C(24, 70, 104)}), 1);
+    if ((frame_n / 9) % 3 == 0) { px(x + 2, y - 3, C(255, 255, 255)); px(x + 14, y + 2, C(255, 255, 255)); }
   } else if (it->tipo == 1) {
-    rect(x + 2, y + 3, 5, 5, C(255,80,110)); rect(x + 9, y + 3, 5, 5, C(255,80,110));
-    rect(x + 3, y + 7, 10, 4, C(255,80,110)); rect(x + 5, y + 11, 6, 3, C(230,50,90));
-    rect(x + 7, y + 14, 2, 2, C(230,50,90)); px(x + 4, y + 4, C(255,255,255));
-  } else { /* altar de poder */
-    rect(x, y + 12, 16, 4, C(150,130,90));
-    uint32_t c = it->id == 0 || it->id == 5 ? C(255,140,30) : it->id == 1 ? C(120,240,255) :
-                 it->id == 2 ? C(160,255,160) : it->id == 3 ? C(240,240,255) : C(200,140,255);
-    rect(x + 5, y, 6, 10, c); rect(x + 3, y + 3, 10, 5, c);
-    if ((frame_n / 8) % 2) rect(x + 7, y - 4, 2, 3, C(255,255,200));
+    brilho(x + 6, y + 5, 16, C(255, 110, 150), 52);
+    blit(x + 1, y + 1, SPR_CORACAO, 9, 11, 0,
+         PALETA({'K', C(120, 30, 56)}, {'R', C(255, 88, 122)}, {'r', C(222, 52, 92)},
+                {'W', C(255, 220, 230)}), 1);
+  } else { /* altar de poder com orbe brilhante */
+    uint32_t c = it->id == 0 || it->id == 5 ? C(255, 150, 44) : it->id == 1 ? C(120, 240, 255) :
+                 it->id == 2 ? C(150, 255, 160) : it->id == 3 ? C(240, 244, 255) : C(206, 150, 255);
+    brilho(x + 8, y + 4, 24, c, 66);
+    sombra_chao(x + 8, y + 17, 10);
+    rect(x - 1, y + 12, 18, 5, C(150, 128, 96));
+    rect(x - 1, y + 12, 18, 2, C(196, 170, 128));
+    rect(x + 2, y + 9, 12, 4, C(120, 100, 74));
+    int pulso = (frame_n / 8) % 2;
+    rect(x + 4 - pulso, y - 2 - pulso, 8 + pulso * 2, 11 + pulso, c);
+    rect(x + 2, y + 1, 12, 6, c);
+    rect(x + 5, y - 1, 4, 5, mistura(c, C(255, 255, 255), 150));
+    px(x + 6, y, C(255, 255, 255));
+    if ((frame_n / 7) % 3 == 0) { px(x - 2, y - 5, C(255, 246, 200)); px(x + 17, y + 3, C(255, 246, 200)); }
   }
 }
 static void hud(void) {
-  rect(0, 0, FB_W, 34, C(16,12,32));
+  for (int j = 0; j < 34; j++) { /* HUD na largura cheia da tela */
+    uint32_t c0 = mistura(C(30, 20, 54), C(16, 11, 34), j * 255 / 34);
+    uint32_t c1 = mistura(C(30, 20, 54), C(16, 11, 34), (j + 5) * 255 / 34);
+    for (int x = -OX; x < FB_W - OX; x++) px(x, j, ((x ^ j) & 1) ? c1 : c0);
+  }
+  rect(-OX, 33, FB_W, 1, C(214, 172, 92));
+  rect(-OX, 32, FB_W, 1, C(110, 84, 46));
   for (int i = 0; i < hpmax; i++) {
-    int x = 8 + i * 13;
-    uint32_t c = i < hp ? C(255,80,110) : C(70,50,70);
-    rect(x, 8, 4, 4, c); rect(x + 6, 8, 4, 4, c);
-    rect(x + 1, 11, 8, 4, c); rect(x + 3, 15, 4, 3, c);
+    int x = 6 + i * 12;
+    if (i < hp)
+      blit(x, 5, SPR_CORACAO, 9, 11, 0,
+           PALETA({'K', C(120, 30, 56)}, {'R', C(255, 88, 122)}, {'r', C(222, 52, 92)},
+                  {'W', C(255, 220, 230)}), 1);
+    else
+      blit(x, 5, SPR_CORACAO, 9, 11, 0,
+           PALETA({'K', C(52, 42, 66)}, {'R', C(74, 60, 88)}, {'r', C(60, 48, 74)},
+                  {'W', C(96, 82, 116)}), 1);
   }
-  rect(8, 22, 9, 8, C(170,245,255)); rect(10, 24, 2, 2, C(20,60,90)); rect(13, 24, 2, 2, C(20,60,90));
+  blit(6, 19, SPR_CAVEIRA, 10, 12, 0,
+       PALETA({'K', C(38, 96, 128)}, {'C', C(176, 246, 255)}, {'c', C(120, 214, 242)},
+              {'W', C(255, 255, 255)}, {'E', C(24, 70, 104)}), 1);
   char b[16]; snprintf(b, sizeof b, "X%d/6", caveiras);
-  texto(20, 23, 1, C(255,255,255), b);
-  const char *sigla[] = {"FOGO","DASH","PAREDE","NUVEM","MORCEGO","FOGO+"};
-  int x = 90;
+  texto_s(20, 21, 1, C(220, 248, 255), b);
+  const char *sigla[] = {"FOGO", "DASH", "PAREDE", "NUVEM", "MORCEGO", "FOGO+"};
+  const uint32_t pcores[] = {0, 0, 0, 0, 0, 0};
+  (void)pcores;
+  int x = 66;
   for (int i = 0; i < 6; i++) if (poderes[i]) {
-    texto(x, 23, 1, C(255,230,150), sigla[i]);
-    x += texto_larg(1, sigla[i]) + 8;
+    uint32_t c = i == 0 || i == 5 ? C(255, 170, 80) : i == 1 ? C(140, 240, 255) :
+                 i == 2 ? C(160, 255, 170) : i == 3 ? C(240, 244, 255) : C(216, 170, 255);
+    int w = texto_larg(1, sigla[i]) + 12;
+    rect_a(x, 19, w, 11, C(10, 6, 22), 150);
+    rect(x, 19, w, 1, c); rect(x, 29, w, 1, mistura(c, C(0, 0, 0), 90));
+    rect(x + 3, 22, 5, 5, c); px(x + 4, 23, C(255, 255, 255));
+    texto_s(x + 10, 21, 1, C(255, 244, 214), sigla[i]);
+    x += w + 4;
   }
+  texto_s(FB_W - OX - texto_larg(1, SALAS[sala].nome) - 8, 8, 1, C(216, 204, 244), SALAS[sala].nome);
   if (aviso_t > 0) {
-    int w = texto_larg(1, aviso) + 12;
-    rect((FB_W - w) / 2, 200, w, 16, C(20,14,36));
-    texto_c(205, 1, C(255,240,190), aviso);
+    int w = texto_larg(1, aviso) + 20;
+    if (w > 308) w = 308;
+    painel((MUNDO_W - w) / 2, 196, w, 22);
+    texto_cs(203, 1, C(255, 240, 190), aviso);
   }
 }
 static void desenhar_jogo(void) {
-  fundo(); desenhar_tiles();
+  fundo(); desloc = OX; desenhar_tiles();
   for (int i = 0; i < NITENS; i++)
     if (ITENS[i].sala == sala && !itens_pegos[i]) desenhar_item(&ITENS[i]);
   for (int i = 0; i < nents; i++) if (ents[i].vivo) desenhar_inimigo(&ents[i]);
   if (chefe_id >= 0) desenhar_chefe();
   for (int i = 0; i < MAXT; i++) if (tiros[i].vivo) {
-    uint32_t c = tiros[i].do_jogador ? C(255,150,40) : C(180,120,255);
-    rect((int)tiros[i].x, (int)tiros[i].y, tiros[i].dano > 1 ? 10 : 7, 6, c);
-    rect((int)tiros[i].x + 2, (int)tiros[i].y + 1, 3, 3, C(255,240,180));
+    int tx = (int)tiros[i].x, ty = (int)tiros[i].y;
+    if (tiros[i].do_jogador) { /* bola de fogo com rastro */
+      brilho(tx + 4, ty + 3, tiros[i].dano > 1 ? 18 : 13, C(255, 140, 50), 80);
+      rect(tx, ty, 9, 7, C(255, 120, 32));
+      rect(tx + 2, ty - 1, 6, 9, C(255, 170, 60));
+      rect(tx + 3, ty + 1, 4, 4, C(255, 240, 180));
+      int dir = tiros[i].vx > 0 ? -1 : 1;
+      rect(tx + dir * -6 + (dir > 0 ? 9 : -5), ty + 2, 5, 3, C(255, 90, 30));
+    } else {
+      brilho(tx + 4, ty + 3, 13, C(180, 120, 255), 70);
+      rect(tx, ty, 8, 7, C(150, 90, 230));
+      rect(tx + 2, ty + 1, 4, 4, C(230, 200, 255));
+    }
   }
+  sombra_chao((int)px_ + 7, (int)py_ + 20, 11);
   if (!(invuln > 0 && (frame_n / 3) % 2))
-    desenhar_akuji((int)px_ - 3, (int)py_ - 6, pdir, no_chao && fabsf(pvx) > 0.3f);
-  if (carga > 10) rect((int)px_ + (pdir > 0 ? 16 : -8), (int)py_ + 6, 8, 8, C(255,180,60));
-  hud();
+    desenhar_akuji((int)px_ - 6, (int)py_ - 9, pdir, no_chao && fabsf(pvx) > 0.3f);
+  if (carga > 10) {
+    int cx = (int)px_ + (pdir > 0 ? 18 : -4), cy = (int)py_ + 8;
+    brilho(cx, cy, 10 + carga / 6, C(255, 160, 60), 90);
+    rect(cx - 4, cy - 4, 8, 8, C(255, 180, 70));
+    rect(cx - 2, cy - 2, 4, 4, C(255, 248, 210));
+  }
+  if (dash_t > 0) /* rastro do dash */
+    rect_a((int)px_ - pdir * 14, (int)py_ + 2, 16, 14, C(255, 170, 210), 60);
+  hud(); desloc = 0;
 }
+
 
 /* ---------- logica ---------- */
 static void dano_jogador(int d) {
@@ -654,11 +1337,11 @@ static void logica_jogo(Entrada in) {
   }
   /* trocar de sala */
   if (px_ <= 17 && VIZ[sala][0] >= 0 && chefe_id < 0) entrar_sala(VIZ[sala][0], 1);
-  else if (px_ >= FB_W - 31 && VIZ[sala][1] >= 0 && chefe_id < 0) entrar_sala(VIZ[sala][1], 0);
+  else if (px_ >= MUNDO_W - 31 && VIZ[sala][1] >= 0 && chefe_id < 0) entrar_sala(VIZ[sala][1], 0);
   else if (py_ <= 17 && VIZ[sala][2] >= 0 && chefe_id < 0) entrar_sala(VIZ[sala][2], 3);
   else if (py_ >= FB_H - 35 && VIZ[sala][3] >= 0 && chefe_id < 0) entrar_sala(VIZ[sala][3], 2);
   if (px_ < 16) px_ = 16;
-  if (px_ > FB_W - 30) px_ = FB_W - 30;
+  if (px_ > MUNDO_W - 30) px_ = MUNDO_W - 30;
   if (py_ < 16) py_ = 16;
   if (py_ > FB_H - 36 && VIZ[sala][3] < 0) {
     if (sala == 9) { dano_jogador(1); px_ = 30; py_ = 150; pvx = pvy = 0; }
@@ -691,7 +1374,7 @@ static void logica_jogo(Entrada in) {
     Tiro *t = &tiros[i];
     if (!t->vivo) continue;
     t->x += t->vx; t->y += t->vy; t->t++;
-    if (t->x < 8 || t->x > FB_W - 14 || t->y < 8 || t->y > FB_H - 14 || t->t > 110) { t->vivo = 0; continue; }
+    if (t->x < 8 || t->x > MUNDO_W - 14 || t->y < 8 || t->y > FB_H - 14 || t->t > 110) { t->vivo = 0; continue; }
     int tx = (int)((t->x + 4) / TILE), ty = (int)((t->y + 3) / TILE);
     const Sala *ss = &SALAS[sala];
     if (ss->vinha_x >= 0 && !vinha_queimada[sala] && tx == ss->vinha_x && t->do_jogador) {
@@ -729,71 +1412,72 @@ static void logica_jogo(Entrada in) {
 void motor_frame(Entrada in) {
   frame_n++;
   if (estado == EST_TITULO) {
-    fundo(); desenhar_tiles();
-    rect(30, 34, 260, 92, C(24,16,44));
-    texto_c(48, 3, C(255,170,210), "AKUJI");
-    texto_c(76, 2, C(255,240,200), "THE DEMON 3DS");
-    texto_c(98, 1, C(200,220,255), "VERSAO REDESENHADA FIEL - PT-BR");
-    desenhar_akuji(152, 140, 1, 1);
-    if ((frame_n / 28) % 2) texto_c(182, 1, C(255,255,255), "APERTE A PARA COMECAR");
-    if (tem_save) texto_c(198, 1, C(170,245,255), "APERTE Y PARA CONTINUAR");
-    texto_c(212, 1, C(190,180,220), "BY DARKNESSMETAL7");
+    fundo(); desloc = OX; desenhar_tiles();
+    painel(30, 30, 260, 98);
+    texto_cs(48, 3, C(255,170,210), "AKUJI");
+    texto_cs(76, 2, C(255,240,200), "THE DEMON 3DS");
+    texto_cs(98, 1, C(200,220,255), "VERSAO REDESENHADA FIEL - PT-BR");
+    desenhar_akuji(147, 148, 1, 1);
+    if ((frame_n / 28) % 2) texto_cs(182, 1, C(255,255,255), "APERTE A PARA COMECAR");
+    if (tem_save) texto_cs(198, 1, C(170,245,255), "APERTE Y PARA CONTINUAR");
+    texto_cs(212, 1, C(190,180,220), "BY DARKNESSMETAL7");
     if (in.confirma && !ant.confirma) novo_jogo();
     else if (in.especial && !ant.especial && tem_save) carregar();
   } else if (estado == EST_INTRO) {
-    fundo(); desenhar_tiles();
-    rect(24, 40, 272, 130, C(20,14,40));
-    texto_c(54, 2, C(255,170,210), "AKUJI, O DEMONIO ROSA");
-    texto_c(84, 1, C(255,255,255), "O HEROI ROUBOU MEUS PODERES");
-    texto_c(98, 1, C(255,255,255), "E ME PRENDEU NESTE LABIRINTO.");
-    texto_c(116, 1, C(255,240,190), "ACHE AS 6 CAVEIRAS DE CRISTAL,");
-    texto_c(130, 1, C(255,240,190), "RECUPERE SEUS PODERES E FUJA!");
-    if ((frame_n / 28) % 2) texto_c(150, 1, C(170,245,255), "APERTE A");
-    desenhar_akuji(152, 190, 1, 0);
+    fundo(); desloc = OX; desenhar_tiles();
+    painel(24, 36, 272, 136);
+    texto_cs(54, 2, C(255,170,210), "AKUJI, O DEMONIO ROSA");
+    texto_cs(84, 1, C(255,255,255), "O HEROI ROUBOU MEUS PODERES");
+    texto_cs(98, 1, C(255,255,255), "E ME PRENDEU NESTE LABIRINTO.");
+    texto_cs(116, 1, C(255,240,190), "ACHE AS 6 CAVEIRAS DE CRISTAL,");
+    texto_cs(130, 1, C(255,240,190), "RECUPERE SEUS PODERES E FUJA!");
+    if ((frame_n / 28) % 2) texto_cs(150, 1, C(170,245,255), "APERTE A");
+    desenhar_akuji(147, 196, 1, 0);
     if (in.confirma && !ant.confirma) estado = EST_JOGO;
   } else if (estado == EST_JOGO) {
     logica_jogo(in);
     desenhar_jogo();
   } else if (estado == EST_PODER) {
-    desenhar_jogo();
-    rect(44, 84, 232, 64, C(24,16,48));
-    texto_c(96, 2, C(255,230,150), "NOVO PODER!");
-    texto_c(122, 1, C(255,255,255), aviso);
+    desenhar_jogo(); desloc = OX;
+    painel(44, 82, 232, 68);
+    texto_cs(96, 2, C(255,230,150), "NOVO PODER!");
+    texto_cs(122, 1, C(255,255,255), aviso);
     if (in.confirma && !ant.confirma) { estado = EST_JOGO; aviso_t = 0; }
   } else if (estado == EST_PAUSA) {
-    desenhar_jogo();
-    rect(70, 60, 180, 110, C(20,14,40));
-    texto_c(74, 2, C(255,255,255), "PAUSA");
-    texto_c(104, 1, C(255,240,190), SALAS[sala].nome);
-    texto_c(122, 1, C(255,255,255), "START: CONTINUAR");
-    texto_c(138, 1, C(255,255,255), "SELECT: SALVAR");
-    texto_c(154, 1, C(170,245,255), "CAVEIRAS E PODERES NO HUD");
+    desenhar_jogo(); desloc = OX;
+    painel(66, 56, 188, 118);
+    texto_cs(74, 2, C(255,255,255), "PAUSA");
+    texto_cs(104, 1, C(255,240,190), SALAS[sala].nome);
+    texto_cs(122, 1, C(255,255,255), "START: CONTINUAR");
+    texto_cs(138, 1, C(255,255,255), "SELECT: SALVAR");
+    texto_cs(154, 1, C(170,245,255), "CAVEIRAS E PODERES NO HUD");
     if (in.pausa && !ant.pausa) estado = EST_JOGO;
     if (in.cancela && !ant.cancela) {
       spawn_sala = sala; spawn_x = px_; spawn_y = py_; salvar();
       snprintf(aviso, sizeof aviso, "JOGO SALVO!"); aviso_t = 100;
     }
   } else if (estado == EST_MORTE) {
-    fundo();
-    texto_c(80, 3, C(255,90,110), "AKUJI CAIU...");
-    texto_c(126, 1, C(255,255,255), "APERTE A PARA VOLTAR A ESTATUA");
+    fundo(); desloc = OX;
+    texto_cs(80, 3, C(255,90,110), "AKUJI CAIU...");
+    texto_cs(126, 1, C(255,255,255), "APERTE A PARA VOLTAR A ESTATUA");
     desenhar_akuji(152, 160, 1, 0);
     if (in.confirma && !ant.confirma) {
       hp = hpmax; entrar_sala(spawn_sala, 0); px_ = spawn_x; py_ = spawn_y;
       estado = EST_JOGO;
     }
   } else if (estado == EST_VITORIA) {
-    fundo(); desenhar_tiles();
-    rect(24, 36, 272, 140, C(24,16,48));
-    texto_c(50, 2, C(255,230,150), "AKUJI VENCEU!");
-    texto_c(80, 1, C(255,255,255), "O HEROI CAIU E OS PODERES");
-    texto_c(94, 1, C(255,255,255), "VOLTARAM PARA O DEMONIO ROSA.");
-    texto_c(112, 1, C(170,245,255), "O LABIRINTO FICOU PARA TRAS.");
-    texto_c(130, 1, C(255,240,190), "OBRIGADO POR JOGAR!");
-    texto_c(148, 1, C(190,180,220), "BY DARKNESSMETAL7");
-    desenhar_akuji(120, 190, 1, 1);
-    desenhar_akuji(186, 190, -1, 1);
+    fundo(); desloc = OX; desenhar_tiles();
+    painel(24, 32, 272, 146);
+    texto_cs(50, 2, C(255,230,150), "AKUJI VENCEU!");
+    texto_cs(80, 1, C(255,255,255), "O HEROI CAIU E OS PODERES");
+    texto_cs(94, 1, C(255,255,255), "VOLTARAM PARA O DEMONIO ROSA.");
+    texto_cs(112, 1, C(170,245,255), "O LABIRINTO FICOU PARA TRAS.");
+    texto_cs(130, 1, C(255,240,190), "OBRIGADO POR JOGAR!");
+    texto_cs(148, 1, C(190,180,220), "BY DARKNESSMETAL7");
+    desenhar_akuji(118, 196, 1, 1);
+    desenhar_akuji(182, 196, -1, 1);
     if (in.confirma && !ant.confirma) estado = EST_TITULO;
   }
+  desloc = 0;
   ant = in;
 }

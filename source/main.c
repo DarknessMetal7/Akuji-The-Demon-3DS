@@ -1,7 +1,8 @@
 /* Akuji The Demon 3DS - versao redesenhada fiel EMBUTIDA no .cia.
    Jogo completo em pt-BR sem arquivos de dados no SD: instalou,
-   jogou. Motor proprio (motor.c) desenha 320x240; tela de cima
-   400x240 com barras, tela de baixo status/comandos pt-BR.
+   jogou. Motor proprio (motor.c) desenha 400x240 nativo: tela de
+   cima cheia, sem barras, pixel nitido; tela de baixo
+   status/comandos pt-BR.
    Musica e sons sintetizados no aparelho. Old/New 3DS, 2DS, 64MB. */
 #include <3ds.h>
 #include <citro2d.h>
@@ -23,7 +24,7 @@ static void texto(float x, float y, float s, u32 c, const char *t) {
   C2D_TextOptimize(&tx);
   C2D_DrawText(&tx, C2D_WithColor, x, y, 0.9f, s, s, c);
 }
-/* sobe o framebuffer 320x240 p/ textura 512x256 (tiles 8x8 Morton) */
+/* sobe o framebuffer 400x240 p/ textura 512x256 (tiles 8x8 Morton) */
 static void subir_fb(void) {
   uint32_t *fb = motor_fb();
   uint32_t *dst = (uint32_t *)fbTex.data;
@@ -139,7 +140,7 @@ int main(void) {
   botT = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
   buf = C2D_TextBufNew(8192);
   C3D_TexInit(&fbTex, 512, 256, GPU_RGBA8);
-  C3D_TexSetFilter(&fbTex, GPU_LINEAR, GPU_LINEAR);
+  C3D_TexSetFilter(&fbTex, GPU_NEAREST, GPU_NEAREST); /* pixel nitido */
   fbSub.width = FB_W; fbSub.height = FB_H;
   fbSub.left = 0; fbSub.top = 1.0f;
   fbSub.right = FB_W / 512.0f; fbSub.bottom = 1.0f - FB_H / 256.0f;
@@ -173,7 +174,7 @@ int main(void) {
     C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
     C2D_TargetClear(topT, C2D_Color32(20, 14, 40, 255));
     C2D_SceneBegin(topT);
-    C2D_DrawImageAt(fbImg, 40, 0, 0.5f, NULL, 1.0f, 1.0f);
+    C2D_DrawImageAt(fbImg, 0, 0, 0.5f, NULL, 1.0f, 1.0f); /* 400x240 cheio */
     C2D_TargetClear(botT, C2D_Color32(26, 18, 50, 255));
     C2D_SceneBegin(botT);
     char status[512];
