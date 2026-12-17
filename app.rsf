@@ -34,8 +34,8 @@ AccessControlInfo:
     - Debug
     - DirectSdmc
     - DirectSdmcWrite
-    - SaveData
-    - SdCard
+    - DirectSdmcWrite
+    - DirectSdmc
   SystemCallAccess:
     ArbitrateAddress: 34
     Break: 60
@@ -102,7 +102,7 @@ AccessControlInfo:
     - hid:USER
     - ptm:u
 SystemControlInfo:
-  SaveDataSize: 0KB
+  DirectSdmcWriteSize: 0KB
   RemasterVersion: 2
   StackSize: 0x40000
   Dependency:
