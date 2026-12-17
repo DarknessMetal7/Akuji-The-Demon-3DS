@@ -7,7 +7,6 @@ BasicInfo:
 TitleInfo:
   UniqueId: 0xA3D5
   Category: Application
-  CardDevice: NorFlash
 Option:
   UseOnSD: true
   EnableCrypt: false
