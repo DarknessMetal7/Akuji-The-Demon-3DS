@@ -51,7 +51,7 @@ jobs:
           mkdir -p tools && unzip -o -q makerom.zip -d tools && unzip -o -q bannertool.zip -d tools
           find tools -type f | sort
           cp "$(find tools -type f -name makerom | head -n1)" ./makerom
-          cp "$(find tools -type f -name bannertool | grep -i linux | head -n1)" ./bannertool
+          cp "$(find tools -type f -name bannertool | grep linux-x86_64 | head -n1)" ./bannertool
           chmod +x makerom bannertool
           ls -l makerom bannertool
       - name: Compilar 3DSX
