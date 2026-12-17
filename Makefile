@@ -7,8 +7,8 @@ CFLAGS := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft -O2 -Wall -D__3
 LDFLAGS := -specs=3dsx.specs -L$(DEVKITPRO)/libctru/lib -L$(DEVKITPRO)/portlibs/3ds/lib
 LIBS := -lcitro2d -lcitro3d -lctru -lm
 all: $(TARGET).3dsx
-$(TARGET).elf: source/main.c source/bgm.c source/bgm.h
-> $(CC) $(CFLAGS) source/main.c source/bgm.c -o $@ $(LDFLAGS) $(LIBS)
+$(TARGET).elf: source/main.c source/motor.c source/motor.h source/bgm.c source/bgm.h
+> $(CC) $(CFLAGS) source/main.c source/motor.c source/bgm.c -o $@ $(LDFLAGS) $(LIBS)
 $(TARGET).smdh: icon.png
 > $(DEVKITPRO)/tools/bin/smdhtool --create "Akuji The Demon 3DS" "Homebrew inspirado em Akuji the Heartless" "DarknessMetal7" icon.png $@
 $(TARGET).3dsx: $(TARGET).elf $(TARGET).smdh
