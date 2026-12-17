@@ -13,6 +13,7 @@ Option:
   EnableCompress: true
 AccessControlInfo:
   DisableDebug: false
+  CoreVersion: 2 
   EnableL2Cache: true
   IdealProcessor: 0
   Priority: 16
