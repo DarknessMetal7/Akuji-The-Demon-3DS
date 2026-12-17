@@ -1,14 +1,11 @@
-/* Akuji The Demon 3DS - o jogo ORIGINAL rodando no 3DS.
-   O motor (motor.c) le os arquivos originais do usuario em
-   sdmc:/akuji/ (bmp.qda, data/, map/, midi/, wav/, lang/) e desenha
-   num framebuffer 320x240 igual ao original; aqui ele vai pra tela
-   de cima (400x240, barras laterais), a de baixo mostra status em
-   pt-BR. Musica: MIDI original sintetizado; sons: WAV originais.
-   Nenhum asset do original vai no .cia. Old/New 3DS, 2DS, 64MB. */
+/* Akuji The Demon 3DS - versao redesenhada fiel EMBUTIDA no .cia.
+   Jogo completo em pt-BR sem arquivos de dados no SD: instalou,
+   jogou. Motor proprio (motor.c) desenha 320x240; tela de cima
+   400x240 com barras, tela de baixo status/comandos pt-BR.
+   Musica e sons sintetizados no aparelho. Old/New 3DS, 2DS, 64MB. */
 #include <3ds.h>
 #include <citro2d.h>
 #include <citro3d.h>
-#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,143 +37,52 @@ static void subir_fb(void) {
   C3D_TexFlush(&fbTex);
 }
 
-/* ---------- audio: MIDI original sintetizado + WAV originais ---------- */
+/* ---------- audio embutido: musica e sons sintetizados ---------- */
 static int g_ndsp = 0;
 static ndspWaveBuf g_musica_wb, g_som_wb[8];
 static void *g_musica_buf = NULL, *g_som_buf[8];
-static char g_midis[64][256]; static int g_midis_n = 0;
-static char g_wavs[128][256]; static int g_wavs_n = 0;
-static int cmp_str(const void *a, const void *b) { return strcmp(a, b); }
-static void listar(const char *pasta, const char *ext, char lista[][256],
-                   int *n, int max) {
-  *n = 0;
-  DIR *d = opendir(pasta);
-  if (!d) return;
-  struct dirent *e;
-  while ((e = readdir(d)) && *n < max) {
-    const char *ponto = strrchr(e->d_name, '.');
-    if (!ponto) continue;
-    int igual = 1;
-    for (int i = 0; ext[i]; i++)
-      if ((ponto[i] | 32) != ext[i]) igual = 0;
-    if (!igual) continue;
-    snprintf(lista[*n], 256, "%s/%s", pasta, e->d_name);
-    (*n)++;
-  }
-  closedir(d);
-  qsort(lista, *n, 256, cmp_str);
-}
 static int dsp_disponivel(void) {
   FILE *f = fopen("sdmc:/3ds/dspfirm.cdc", "rb");
   if (!f) return 0;
   fclose(f); return 1;
 }
-static void audio_iniciar(const char *dir) {
-  char pasta[300];
-  snprintf(pasta, sizeof pasta, "%s/midi", dir);
-  listar(pasta, ".mid", g_midis, &g_midis_n, 64);
-  if (!g_midis_n) { snprintf(pasta, sizeof pasta, "%s/midi", dir);
-    listar(pasta, ".midi", g_midis, &g_midis_n, 64); }
-  snprintf(pasta, sizeof pasta, "%s/wav", dir);
-  listar(pasta, ".wav", g_wavs, &g_wavs_n, 128);
+static void audio_iniciar(void) {
   if (!dsp_disponivel() || ndspInit() != 0) return;
   ndspSetOutputMode(NDSP_OUTPUT_STEREO);
   g_ndsp = 1;
 }
-/* renderiza um MIDI (notas) p/ PCM mono 22050, loop, teto 90s */
-typedef struct { int tick, nota, canal, ligado; } NotaEv;
-static int ler_vlq(const unsigned char *b, long n, long *pos) {
-  int v = 0;
-  while (*pos < n) {
-    unsigned char c = b[(*pos)++];
-    v = (v << 7) | (c & 0x7F);
-    if (!(c & 0x80)) break;
-  }
-  return v;
-}
-static void tocar_midi(int faixa) {
-  if (!g_ndsp || faixa < 0 || faixa >= g_midis_n) return;
-  FILE *f = fopen(g_midis[faixa], "rb");
-  if (!f) return;
-  fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
-  unsigned char *b = malloc(n);
-  if (!b || fread(b, 1, n, f) != (size_t)n) { free(b); fclose(f); return; }
-  fclose(f);
-  if (n < 14 || memcmp(b, "MThd", 4)) { free(b); return; }
-  int div = (b[12] << 8) | b[13];
-  if (div <= 0 || div > 960) div = 480;
-  NotaEv *evs = malloc(sizeof(NotaEv) * 65536);
-  int ev_n = 0, us_por_quarter = 500000;
-  long pos = 14;
-  while (pos + 8 <= n) {
-    int tam = (b[pos+4] << 24) | (b[pos+5] << 16) | (b[pos+6] << 8) | b[pos+7];
-    if (!memcmp(b + pos, "MTrk", 4)) {
-      long p = pos + 8, fim = p + tam; if (fim > n) fim = n;
-      int tick = 0, status = 0;
-      while (p < fim) {
-        tick += ler_vlq(b, fim, &p);
-        if (p >= fim) break;
-        if (b[p] & 0x80) status = b[p++];
-        int tipo = status & 0xF0, canal = status & 0x0F;
-        if (status == 0xFF) {
-          int meta = b[p++]; int len = ler_vlq(b, fim, &p);
-          if (meta == 0x51 && len == 3)
-            us_por_quarter = (b[p] << 16) | (b[p+1] << 8) | b[p+2];
-          p += len;
-        } else if (status == 0xF0 || status == 0xF7) {
-          int len = ler_vlq(b, fim, &p); p += len;
-        } else if (tipo == 0x90 || tipo == 0x80) {
-          int nota = b[p], vel = b[p+1]; p += 2;
-          if (ev_n < 65536 && canal != 9) {
-            evs[ev_n].tick = tick; evs[ev_n].nota = nota;
-            evs[ev_n].canal = canal;
-            evs[ev_n].ligado = (tipo == 0x90 && vel > 0);
-            ev_n++;
-          }
-        } else if (tipo == 0xC0 || tipo == 0xD0) p += 1;
-        else p += 2;
-      }
-    }
-    pos += 8 + tam;
-  }
-  free(b);
-  if (!ev_n) { free(evs); return; }
-  double seg_por_tick = (us_por_quarter / 1e6) / div;
-  int max_tick = 0;
-  for (int i = 0; i < ev_n; i++) if (evs[i].tick > max_tick) max_tick = evs[i].tick;
-  double dur = max_tick * seg_por_tick + 0.5;
-  if (dur > 90) dur = 90;
-  int amostras = (int)(dur * 22050);
+/* 3 temas originais em loop (notas MIDI), clima de labirinto */
+static const int TEMAS[3][32] = {
+ {57,60,64,60, 55,59,62,59, 53,57,60,57, 52,55,59,55,
+  57,60,64,67, 64,60,59,55, 53,57,62,59, 57,0,57,0},
+ {62,65,69,65, 60,64,67,64, 58,62,65,62, 57,60,64,60,
+  62,65,69,72, 69,65,64,60, 58,62,67,64, 62,0,62,0},
+ {50,53,57,53, 48,52,55,52, 46,50,53,50, 45,48,52,48,
+  50,53,57,60, 57,53,52,48, 46,50,55,52, 50,0,50,0}};
+static void tocar_musica(int faixa) {
+  if (!g_ndsp || faixa < 0 || faixa > 2) return;
+  int amostras = 22050 * 8;
   int16_t *pcm = linearAlloc(amostras * 2);
-  if (!pcm) { free(evs); return; }
-  memset(pcm, 0, amostras * 2);
-  int ativas[16][128]; memset(ativas, 0, sizeof ativas);
-  int ei = 0;
-  /* ordena por tick (insertion simples: arquivos ja vem quase ordenados) */
-  for (int i = 1; i < ev_n; i++) {
-    NotaEv tmp = evs[i]; int j = i - 1;
-    while (j >= 0 && evs[j].tick > tmp.tick) { evs[j+1] = evs[j]; j--; }
-    evs[j+1] = tmp;
-  }
+  if (!pcm) return;
   for (int s = 0; s < amostras; s++) {
     double t = s / 22050.0;
-    while (ei < ev_n && evs[ei].tick * seg_por_tick <= t) {
-      ativas[evs[ei].canal][evs[ei].nota] = evs[ei].ligado;
-      ei++;
+    int passo = (int)(t * 4) % 32;
+    int nota = TEMAS[faixa][passo];
+    int baixo = TEMAS[faixa][passo & ~3] - 12;
+    double v = 0;
+    if (nota) {
+      double f = 440.0 * pow(2.0, (nota - 69) / 12.0);
+      double env = 1.0 - fmod(t * 4, 1.0) * 0.6;
+      v += sin(2 * M_PI * f * t) * 0.30 * env;
+      v += sin(2 * M_PI * f * 2 * t) * 0.08 * env;
     }
-    double v = 0; int vozes = 0;
-    for (int c = 0; c < 16; c++)
-      for (int nota = 0; nota < 128; nota++) if (ativas[c][nota]) {
-        double freq = 440.0 * pow(2.0, (nota - 69) / 12.0);
-        double fase = fmod(t * freq, 1.0);
-        v += (c < 4 ? (fase < 0.5 ? 0.5 : -0.5) : sin(2 * M_PI * freq * t)) * 0.16;
-        vozes++;
-      }
-    if (vozes > 8) v *= 8.0 / vozes;
+    if (baixo > 20) {
+      double f = 440.0 * pow(2.0, (baixo - 69) / 12.0);
+      v += sin(2 * M_PI * f * t) * 0.22;
+    }
     if (v > 0.9) v = 0.9; if (v < -0.9) v = -0.9;
     pcm[s] = (int16_t)(v * 32767);
   }
-  free(evs);
   ndspChnReset(0);
   if (g_musica_buf) linearFree(g_musica_buf);
   g_musica_buf = pcm;
@@ -192,33 +98,20 @@ static void tocar_midi(int faixa) {
   g_musica_wb.looping = true;
   ndspChnWaveBufAdd(0, &g_musica_wb);
 }
-static void tocar_wav(int id) {
-  if (!g_ndsp || id < 0 || id >= g_wavs_n) return;
-  FILE *f = fopen(g_wavs[id], "rb");
-  if (!f) return;
-  fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
-  unsigned char *b = malloc(n);
-  if (!b || fread(b, 1, n, f) != (size_t)n) { free(b); fclose(f); return; }
-  fclose(f);
-  if (n < 44 || memcmp(b, "RIFF", 4)) { free(b); return; }
-  int canais = b[22] | (b[23] << 8);
-  int taxa = b[24] | (b[25] << 8) | (b[26] << 16) | (b[27] << 24);
-  int bits = b[34] | (b[35] << 8);
-  long pos = 12; const unsigned char *dados = NULL; long dados_n = 0;
-  while (pos + 8 <= n) {
-    long tam = b[pos+4] | (b[pos+5] << 8) | (b[pos+6] << 16) | ((long)b[pos+7] << 24);
-    if (!memcmp(b + pos, "data", 4)) { dados = b + pos + 8; dados_n = tam; break; }
-    pos += 8 + tam + (tam & 1);
-  }
-  if (!dados || bits != 16 || taxa <= 0) { free(b); return; }
-  int amostras = dados_n / (2 * (canais > 0 ? canais : 1));
+static void tocar_som(int id) {
+  if (!g_ndsp || id < 0) return;
+  static const double FREQ[] = {880,520,300,180,990,1320,140,110,220};
+  double f0 = FREQ[id % 9];
+  int amostras = 22050 / 4;
   int16_t *pcm = linearAlloc(amostras * 2);
-  if (!pcm) { free(b); return; }
-  for (int i = 0; i < amostras; i++) {
-    const unsigned char *p = dados + i * 2 * canais;
-    pcm[i] = (int16_t)(p[0] | (p[1] << 8));
+  if (!pcm) return;
+  for (int s = 0; s < amostras; s++) {
+    double t = s / 22050.0;
+    double f = f0 * (id == 1 || id == 4 || id == 5 ? 1.0 + t * 1.5 : 1.0 - t * 0.8);
+    double env = 1.0 - t * 4;
+    double v = sin(2 * M_PI * f * t) * 0.45 * env;
+    pcm[s] = (int16_t)(v * 32767);
   }
-  free(b);
   static int canal = 1;
   canal = 1 + (canal % 7);
   ndspChnReset(canal);
@@ -226,7 +119,7 @@ static void tocar_wav(int id) {
   g_som_buf[canal] = pcm;
   float mix[12] = {0.8f, 0.8f};
   ndspChnSetInterp(canal, NDSP_INTERP_LINEAR);
-  ndspChnSetRate(canal, (float)taxa);
+  ndspChnSetRate(canal, 22050.0f);
   ndspChnSetFormat(canal, NDSP_FORMAT_MONO_PCM16);
   ndspChnSetMix(canal, mix);
   DSP_FlushDataCache(pcm, amostras * 2);
@@ -252,8 +145,8 @@ int main(void) {
   fbSub.right = FB_W / 512.0f; fbSub.bottom = 1.0f - FB_H / 256.0f;
   fbImg.tex = &fbTex; fbImg.subtex = &fbSub;
 
-  motor_iniciar("sdmc:/akuji");
-  audio_iniciar(motor_dir_dados());
+  motor_iniciar(NULL); /* embutido: sem dados no SD */
+  audio_iniciar();
 
   while (aptMainLoop()) {
     hidScanInput();
@@ -272,9 +165,9 @@ int main(void) {
     in.cancela = !!(held & (KEY_B | KEY_SELECT));
     motor_frame(in);
     int musica = motor_musica_pedido();
-    if (musica >= 0) tocar_midi(musica);
+    if (musica >= 0) tocar_musica(musica);
     int som;
-    while ((som = motor_som_pedido()) >= 0) tocar_wav(som);
+    while ((som = motor_som_pedido()) >= 0) tocar_som(som);
 
     subir_fb();
     C3D_FrameBegin(C3D_FRAME_SYNCDRAW);

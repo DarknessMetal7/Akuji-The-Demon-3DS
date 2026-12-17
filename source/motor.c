@@ -1,1048 +1,799 @@
-/* Ver motor.h. Formatos lidos (documentados pelo source port em
-   Object Pascal de AbdullahTrees/akuji, MIT, e conferidos aqui):
-   - bmp.qda: QDA0, diretorio em 0x100, entradas de 268 bytes
-     (offset, tamanho, tamanho, nome[256]); conteudo = BMPs crus.
-   - map/NNN.map: 6 int32 (larg,alt,tileW,tileH,cols,rows) +
-     uint16 por tile; 0xFFFF = vazio.
-   - data/stage.dat: CSV 16 colunas (surf,spr,3 mapas,3 tilesets,...,
-     terreno na ultima).
-   - data/surfNNN.dat: CSV nome,larg,alt por slot (bitmap do QDA).
-   - data/sprNNN.dat: CSV 7 ints -> grade de frames.
-   - data/evNNN.dat: CSV opcode,flagReq,flagBloq,tileX,tileY,ParamA,ParamB.
-     ParamA: "TTTT-K-args" (tipo da entidade + letra). ParamB: programa
-     "guard-subop-args" separado por '/' e '.'.
-   - data/save.dat: registro cru de 4580 bytes (flags + campos).
-   - lang/*.po: dialogo por chave "tkNNN:i"; pt.po por cima do en.po.
-   Colorkey dos sprites: preto puro, como no original. */
+/* Akuji The Demon 3DS - versao redesenhada fiel, EMBUTIDA no .cia.
+   Arte, mapas, musicas e textos proprios (nenhum asset do original),
+   recriando a estrutura do classico: demonio rosa preso no
+   labirinto, caveiras de cristal que aumentam a vida, poderes na
+   ordem fogo/dash/wallkick/nuvem/morcego, chefes e o heroi final.
+   Sem arquivos de dados no SD: instalou, jogou. Save opcional em
+   sdmc:/akuji3ds-save.bin (se nao der pra gravar, joga igual).
+   Framebuffer 320x240, salas tela-a-tela como o original. */
 #include "motor.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <ctype.h>
 #include <math.h>
 
-static uint32_t fb[FB_W * FB_H];
-static char g_dir[256] = "";
-static char g_erro[1024] = "";
-static char g_status[512] = "";
-static int g_tem_dados = 0, g_frame = 0;
-static int g_musica_pedido = -1, g_som_fila[16], g_som_ini = 0, g_som_fim = 0;
+#define TILE 16
+#define COLS 20
+#define ROWS 15
+#define MAXE 12
+#define MAXP 16
+#define MAXT 24
 
-uint32_t *motor_fb(void) { return fb; }
-const char *motor_erro(void) { return g_erro; }
-const char *motor_status(void) { return g_status; }
-const char *motor_dir_dados(void) { return g_dir; }
-int motor_tem_dados(void) { return g_tem_dados; }
-int motor_musica_pedido(void) { int m = g_musica_pedido; g_musica_pedido = -1; return m; }
-int motor_som_pedido(void) {
-  if (g_som_ini == g_som_fim) return -1;
-  int s = g_som_fila[g_som_ini % 16]; g_som_ini++; return s;
-}
-static void pedir_som(int id) { if (g_som_fim - g_som_ini < 16) g_som_fila[g_som_fim++ % 16] = id; }
-static uint32_t RGB(int r, int g, int b) {
+static uint32_t fb[FB_W * FB_H];
+static int frame_n = 0;
+static int som_fila[16], som_i = 0, som_n = 0;
+static int musica_atual = -1, musica_pedido = -1;
+
+static uint32_t C(int r, int g, int b) {
   return ((uint32_t)r << 24) | ((uint32_t)g << 16) | ((uint32_t)b << 8) | 255;
 }
-static void fb_ret(int x, int y, int w, int h, uint32_t c) {
-  for (int j = y; j < y + h; j++) {
-    if (j < 0 || j >= FB_H) continue;
-    for (int i = x; i < x + w; i++)
-      if (i >= 0 && i < FB_W) fb[j * FB_W + i] = c;
-  }
+static void px(int x, int y, uint32_t c) {
+  if (x >= 0 && x < FB_W && y >= 0 && y < FB_H) fb[y * FB_W + x] = c;
 }
-/* fonte propria 5x7 (ASCII, sem acentos) p/ textos pt-BR do motor */
-static const char *FONTE =
- "                                   "
- "  ###  ###  ###  ###   ##       ###"
- " ## # ## # ## # ## # ## # ## # ## #"
- "  ## ########## # # #### #### ###  "
- "  #   ### ###   ###   ## ####   #  "
- "##   ###  #### ##### ####  ###  ###"
- " ###  #    ##  ### ########### ####"
- "  ###  ###  ###  ###  ###  ###  ###"
- "  ### ### ###  ###  ###   ###   ###"
- "###   ###  ###   ##  ###  ### ###  "
- "  #    #   ###  ###  ###   #    #  "
- "  #    #    #  #####  #    #    #  "
- " ###  ###  ###  ### ###  ###  ###  "
- "###################################"
- " ###  ###  ###  ###  ###  ###  ### "
- "   #    #   #    #   ##   #   ##   "
- " ###  # # #### ####### #  # #  ### "
- " ##    #    #    #    #    #   ####"
- "####   ##    #   ##  ##   ##  #### "
- "####    #   ##   ##    #    # #### "
- "  ##   ##  ###  # # #### #####   # "
- " ###  #    ##   ###    #    # #### "
- " ###  #   #### #### ## ## # #  ### "
- "####   ##   ##   ##   #   ##   ##  "
- " ###  # #  ###  ### ## # ## #  ### "
- " ### ## # ## # ####  ###    #  ### "
- " ###  ##                  ##   ### "
- " ###             #   ###  ### ###  "
- "   ##  ## ###  ###  ###    ##    ##"
- "########## ###       ### ##########"
- "##   ###   ###   ##  ### ###  ##   "
- " ###    #   ##   #    #    #    #  "
- " ### ## ### ######### #####    ### "
- " ##   ###  ###  # #  ### ####### ##"
- "#### ## # ## # #### #### ## ###### "
- " ###  ##   #   ##    #    ##   ### "
- "#### ## # ## #### #### #### # #### "
- "#### ##   ##   #### #### ##   #### "
- " #### #    #    ###  ###  #    #   "
- " ###  #   ##   ## # ## ## # ## ### "
- "## # ## # ## # #### #### ## # ## # "
- "####  ##    #    #    #   ##  #### "
- " ####   ##   ##   ##   ##   #######"
- "## ###### ###  ###  #### ## # ## ##"
- " #    #    #    #    #    #    ####"
- "## #### ################### #### ##"
- "## #### ######################## ##"
- " ### ## # ## #### #### #### #  ### "
- "#### ## #### ###### #### ##   ##   "
- " ### ## # ## #### #### #  ###    # "
- "#### ## # ## # #### #### ## # ## ##"
- " ### ##   ###   ###   ##    # #### "
- "##### ##    #    #    #    #    #  "
- "## #### #### #### #### #### #  ### "
- "## #### #  # #  # #  ###  ###  ##  "
- "#   ##   ## ############### # ## # "
- "## ## ###  ###  ##   ###  ### ## ##"
- "## #### #  ###  ##    #    #    #  "
- "#####  ##   ##   #   ##   #   #####";
-static void fb_texto(int x, int y, int esc, uint32_t c, const char *t) {
-  for (; *t; t++) {
-    unsigned char ch = (unsigned char)*t;
+static void rect(int x, int y, int w, int h, uint32_t c) {
+  for (int j = y; j < y + h; j++) for (int i = x; i < x + w; i++) px(i, j, c);
+}
+static void som(int id) { if (som_n < 16) { som_fila[(som_i + som_n) % 16] = id; som_n++; } }
+static void musica(int faixa) { if (faixa != musica_atual) { musica_atual = faixa; musica_pedido = faixa; } }
+
+/* fonte 3x5 propria */
+static const char *GLIFOS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,!?:;'-+/() ";
+static const unsigned char FONTE[][5] = {
+ {2,5,7,5,5},{6,5,6,5,6},{3,4,4,4,3},{6,5,5,5,6},{7,4,6,4,7},
+ {7,4,6,4,4},{3,4,5,5,3},{5,5,7,5,5},{7,2,2,2,7},{1,1,1,5,2},
+ {5,6,4,6,5},{4,4,4,4,7},{5,7,7,5,5},{5,7,7,7,5},{2,5,5,5,2},
+ {6,5,6,4,4},{2,5,5,6,3},{6,5,6,6,5},{3,4,2,1,6},{7,2,2,2,2},
+ {5,5,5,5,7},{5,5,5,5,2},{5,5,7,7,5},{5,5,2,5,5},{5,5,2,2,2},
+ {7,1,2,4,7},{7,5,5,5,7},{2,6,2,2,7},{6,1,2,4,7},{6,1,2,1,6},
+ {5,5,7,1,1},{7,4,6,1,6},{3,4,6,5,2},{7,1,2,2,2},{2,5,2,5,2},
+ {2,5,3,1,6},{0,0,0,0,2},{0,0,0,2,4},{2,2,2,0,2},{6,1,2,0,2},
+ {0,2,0,2,0},{0,2,0,2,4},{2,2,0,0,0},{0,0,7,0,0},{0,2,7,2,0},
+ {1,1,2,4,4},{1,2,2,2,1},{4,2,2,2,4},{0,0,0,0,0}};
+static void texto(int x, int y, int esc, uint32_t c, const char *t) {
+  for (int i = 0; t[i]; i++) {
+    char ch = t[i];
     if (ch >= 'a' && ch <= 'z') ch -= 32;
-    if (ch < 32 || ch > 90) ch = 32;
-    const char *g = FONTE + (ch - 32) * 35;
-    for (int j = 0; j < 7; j++)
-      for (int i = 0; i < 5; i++)
-        if (g[j * 5 + i] != ' ') fb_ret(x + i * esc, y + j * esc, esc, esc, c);
-    x += 6 * esc;
+    const char *p = strchr(GLIFOS, ch);
+    if (!p) continue;
+    const unsigned char *g = FONTE[p - GLIFOS];
+    for (int r = 0; r < 5; r++) for (int col = 0; col < 3; col++)
+      if (g[r] & (4 >> col)) rect(x + i * 4 * esc + col * esc, y + r * esc, esc, esc, c);
   }
 }
-static int texto_larg(int esc, const char *t) { return (int)strlen(t) * 6 * esc; }
-static void fb_texto_c(int cx, int y, int esc, uint32_t c, const char *t) {
-  fb_texto(cx - texto_larg(esc, t) / 2, y, esc, c, t);
+static int texto_larg(int esc, const char *t) { return (int)strlen(t) * 4 * esc; }
+static void texto_c(int y, int esc, uint32_t c, const char *t) {
+  texto((FB_W - texto_larg(esc, t)) / 2, y, esc, c, t);
 }
 
-/* ---------- arquivos ---------- */
-static unsigned char *ler_arquivo(const char *path, long *tam) {
-  FILE *f = fopen(path, "rb");
-  if (!f) return NULL;
-  fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
-  unsigned char *b = malloc(n > 0 ? n : 1);
-  if (!b || fread(b, 1, n, f) != (size_t)n) { free(b); fclose(f); return NULL; }
-  fclose(f); if (tam) *tam = n; return b;
-}
-static int existe(const char *path) { FILE *f = fopen(path, "rb"); if (f) fclose(f); return f != NULL; }
-static void caminho(char *dst, size_t cap, const char *rel) {
-  snprintf(dst, cap, "%s/%s", g_dir, rel);
-}
-static uint32_t le32(const unsigned char *p) {
-  return p[0] | (p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-static uint16_t le16(const unsigned char *p) { return p[0] | (p[1] << 8); }
-
-/* ---------- QDA0 + BMP ---------- */
-typedef struct { char nome[64]; uint32_t off, tam; } QdaEntrada;
-static QdaEntrada g_qda[128]; static int g_qda_n = 0;
-static FILE *g_qda_f = NULL;
-static int qda_abrir(const char *path) {
-  g_qda_f = fopen(path, "rb");
-  if (!g_qda_f) return -1;
-  unsigned char cab[12];
-  if (fread(cab, 1, 12, g_qda_f) != 12 || memcmp(cab + 4, "QDA0", 4)) return -2;
-  uint32_t n = le32(cab + 8);
-  if (n > 128) n = 128;
-  g_qda_n = 0;
-  for (uint32_t i = 0; i < n; i++) {
-    unsigned char e[268];
-    fseek(g_qda_f, 0x100 + (long)i * 268, SEEK_SET);
-    if (fread(e, 1, 268, g_qda_f) != 268) break;
-    g_qda[g_qda_n].off = le32(e);
-    g_qda[g_qda_n].tam = le32(e + 4);
-    snprintf(g_qda[g_qda_n].nome, 64, "%s", (char *)e + 12);
-    g_qda_n++;
-  }
-  return g_qda_n;
-}
-typedef struct { int w, h; uint32_t *px; } Imagem;
-static int bmp_decodificar(const unsigned char *b, long n, Imagem *img) {
-  img->w = img->h = 0; img->px = NULL;
-  if (n < 54 || b[0] != 'B' || b[1] != 'M') return -1;
-  uint32_t dados = le32(b + 10);
-  int32_t w = (int32_t)le32(b + 18), h = (int32_t)le32(b + 22);
-  int bpp = le16(b + 28);
-  if (w <= 0 || w > 2048 || h == 0 || h > 2048 || h < -2048) return -1;
-  int invertido = h > 0; if (h < 0) h = -h;
-  img->w = w; img->h = h;
-  img->px = malloc((size_t)w * h * 4);
-  if (!img->px) return -1;
-  int linha = ((w * bpp + 31) / 32) * 4;
-  for (int y = 0; y < h; y++) {
-    int sy = invertido ? (h - 1 - y) : y;
-    const unsigned char *row = b + dados + (long)sy * linha;
-    if (row + linha > b + n) { memset(img->px + (size_t)y * w, 0, w * 4); continue; }
-    for (int x = 0; x < w; x++) {
-      int r = 0, g = 0, bl = 0;
-      if (bpp == 24 || bpp == 32) {
-        const unsigned char *p = row + x * (bpp / 8);
-        bl = p[0]; g = p[1]; r = p[2];
-      } else if (bpp == 8) {
-        const unsigned char *pal = b + 54 + row[x] * 4;
-        if (pal + 3 <= b + n) { bl = pal[0]; g = pal[1]; r = pal[2]; }
-      } else if (bpp == 4) {
-        int idx = (x & 1) ? (row[x / 2] & 15) : (row[x / 2] >> 4);
-        const unsigned char *pal = b + 54 + idx * 4;
-        if (pal + 3 <= b + n) { bl = pal[0]; g = pal[1]; r = pal[2]; }
-      }
-      img->px[y * w + x] = RGB(r, g, bl);
-    }
-  }
-  return 0;
-}
-static int qda_imagem(const char *nome, Imagem *img) {
-  for (int i = 0; i < g_qda_n; i++) {
-    const char *a = g_qda[i].nome, *c = nome;
-    int igual = 1;
-    while (*a && *c) { if (tolower((unsigned char)*a) != tolower((unsigned char)*c)) { igual = 0; break; } a++; c++; }
-    if (!igual || *a || *c) continue;
-    unsigned char *b = malloc(g_qda[i].tam ? g_qda[i].tam : 1);
-    if (!b) return -1;
-    fseek(g_qda_f, g_qda[i].off, SEEK_SET);
-    size_t lido = fread(b, 1, g_qda[i].tam, g_qda_f);
-    int r = bmp_decodificar(b, (long)lido, img);
-    free(b);
-    return r;
-  }
-  /* solto na pasta bmp/ (releases antigas) */
-  char path[512]; snprintf(path, sizeof path, "%s/bmp/%s", g_dir, nome);
-  long n; unsigned char *b = ler_arquivo(path, &n);
-  if (!b) return -1;
-  int r = bmp_decodificar(b, n, img); free(b); return r;
-}
-static void blit(const Imagem *img, int sx, int sy, int w, int h, int dx, int dy, int chave) {
-  if (!img || !img->px) return;
-  for (int j = 0; j < h; j++) {
-    int yy = dy + j, syy = sy + j;
-    if (yy < 0 || yy >= FB_H || syy < 0 || syy >= img->h) continue;
-    for (int i = 0; i < w; i++) {
-      int xx = dx + i, sxx = sx + i;
-      if (xx < 0 || xx >= FB_W || sxx < 0 || sxx >= img->w) continue;
-      uint32_t c = img->px[syy * img->w + sxx];
-      if (chave && (c & 0xFFFFFF00u) == 0) continue; /* preto = transparente */
-      fb[yy * FB_W + xx] = c;
-    }
-  }
-}
-
-/* ---------- tabelas do jogo ---------- */
-#define MAX_STAGES 128
-static int g_stage[MAX_STAGES][16], g_stage_n = 0;
-static const int TERRENO_SOLIDO[10] = {0,0x32,0x32,0x3C,0x32,0x46,0x3C,0x3C,0x3C,0x50};
-static const int TERRENO_MATA[10] = {0,29,29,29,29,29,29,29,29,1000};
-
-#define MAX_SURF 32
-static Imagem g_surf[MAX_SURF]; static char g_surf_nome[MAX_SURF][64];
-#define MAX_FRAMES 8192
-typedef struct { int surf, x, y, w, h; } Frame;
-static Frame g_frames[MAX_FRAMES]; static int g_frames_n = 0;
-
-typedef struct { int w, h, tw, th, cols, rows; uint16_t *tiles; } Mapa;
-static Mapa g_mapas[3];
-static int g_tileset[3];
-
-#define MAX_EVENTOS 2048
+/* ---------- mundo: salas ---------- */
+enum { Z_PRISAO, Z_CAVERNA, Z_BIBLIO, Z_TORRE, Z_ALTAR };
+typedef struct { int x, y, w, h; } Ret;
 typedef struct {
-  int op, precisa, bloqueia, tx, ty, ativo, morto;
-  char paramA[64], paramB[160];
-} Evento;
-static Evento g_eventos[MAX_EVENTOS]; static int g_eventos_n = 0;
+  const char *nome; int zona;
+  int saidas; /* bits: 1 esq 2 dir 4 cima 8 baixo */
+  Ret plats[8]; int nplats;
+  Ret espinhos[3]; int nesp;
+  int vinha_x; /* coluna de vinhas -1 nao */
+  int placa_x; const char *placa;
+  int estatua_x;
+} Sala;
+#define P(x,y,w) {x,y,w,1}
+static const Sala SALAS[] = {
+ /*0*/ {"PRISAO DO LABIRINTO", Z_PRISAO, 2, {P(3,11,4),P(9,9,4),P(14,11,3)},3, {{0,0,0,0}},0, -1, 4, "O HEROI ROUBOU MEUS PODERES. VOU SAIR DAQUI!", 2},
+ /*1*/ {"CORREDOR ESCURO", Z_PRISAO, 1|2|4, {P(2,11,3),P(8,9,4),P(14,11,3),P(8,5,4)},4, {{6,13,3,1}},1, -1, 16, "CAVEIRAS DE CRISTAL AUMENTAM SUA VIDA.", -1},
+ /*2*/ {"SALA DO FOGO", Z_CAVERNA, 1|2, {P(3,11,4),P(8,8,4),P(13,11,4)},3, {{0,0,0,0}},0, 18, 3, "PEGUE O PODER DO FOGO NO ALTAR.", -1},
+ /*3*/ {"JARDIM DE VINHAS", Z_CAVERNA, 1|2, {P(2,11,3),P(7,8,3),P(12,11,3),P(15,8,3)},4, {{5,13,4,1}},1, -1, -1, NULL, -1},
+ /*4*/ {"ARENA DO GOLEM", Z_CAVERNA, 1|4, {P(2,11,3),P(15,11,3),P(8,8,4),P(8,5,4)},4, {{0,0,0,0}},0, -1, -1, NULL, 2},
+ /*5*/ {"SUBIDA DO VENTO", Z_BIBLIO, 8|1, {P(14,11,4),P(9,9,3),P(4,11,3),P(8,5,4)},4, {{6,13,6,1}},1, -1, 16, "TOQUE 2X NA DIRECAO PARA CORRER (DASH).", -1},
+ /*6*/ {"BIBLIOTECA SOMBRIA", Z_BIBLIO, 2|1|8, {P(2,11,4),P(8,8,4),P(14,11,4),P(8,4,4)},4, {{0,0,0,0}},0, -1, 3, "LIVROS ANTIGOS FALAM DE UM DEMONIO ROSA.", 16},
+ /*7*/ {"POCO PROFUNDO", Z_BIBLIO, 2|4, {P(14,11,4),P(9,9,3),P(4,11,3),P(3,7,3),P(13,7,3),P(8,4,4)},6, {{7,13,5,1}},1, -1, 16, "PULO NA PAREDE: WALLKICK.", -1},
+ /*8*/ {"TORRE DA LUA", Z_TORRE, 8|2, {P(2,11,4),P(8,8,4),P(14,11,4)},3, {{0,0,0,0}},0, -1, 3, "A NUVEM DA UM AVANCO NO AR (Y OU R).", 16},
+ /*9*/ {"PONTE DO CEU", Z_TORRE, 1|2, {P(1,11,3),P(16,11,3)},2, {{4,13,12,1}},1, -1, -1, NULL, -1},
+ /*10*/{"CAVERNA DO MORCEGO", Z_TORRE, 1|4, {P(2,11,3),P(8,8,4),P(15,11,3),P(8,5,4)},4, {{6,13,7,1}},1, -1, 3, "SEGURE O PULO CAINDO PARA PLANAR.", -1},
+ /*11*/{"ALTAR SELADO", Z_ALTAR, 8|1, {P(14,11,4),P(8,8,4),P(2,11,4)},3, {{0,0,0,0}},0, -1, 15, "A PORTA PEDE 6 CAVEIRAS DE CRISTAL.", 16},
+ /*12*/{"TRONO DO HEROI", Z_ALTAR, 2, {P(2,11,3),P(15,11,3),P(8,8,4)},3, {{0,0,0,0}},0, -1, -1, NULL, -1},
+ /*13*/{"CELA ESQUECIDA", Z_PRISAO, 8, {P(2,11,4),P(8,8,4),P(14,11,4)},3, {{0,0,0,0}},0, -1, -1, NULL, -1},
+ /*14*/{"SOTAO EMPOEIRADO", Z_BIBLIO, 8|2, {P(2,11,3),P(7,8,3),P(12,11,3)},3, {{5,13,4,1}},1, -1, -1, NULL, -1},
+ /*15*/{"SALA DO FOGO MAIOR", Z_TORRE, 1, {P(14,11,4),P(8,8,4),P(2,11,4)},3, {{6,13,7,1}},1, -1, 15, "FOGO MAIOR: SEGURE B PARA CARREGAR.", -1},
+};
+#define NSALAS 16
+/* vizinhos: [sala][esq,dir,cima,baixo] */
+static const int VIZ[NSALAS][4] = {
+ {-1,1,-1,-1},{0,2,13,-1},{1,3,-1,-1},{2,4,-1,-1},{3,-1,5,-1},
+ {6,-1,-1,4},{7,5,14,-1},{-1,6,8,-1},{-1,9,-1,7},{8,10,-1,-1},
+ {9,-1,11,-1},{12,-1,-1,10},{-1,11,-1,-1},{-1,-1,-1,1},
+ {-1,15,-1,6},{14,-1,-1,-1}};
+/* poderes: 0 fogo 1 dash 2 wallkick 3 nuvem 4 morcego 5 fogo maior */
+static const char *PODER_NOME[] = {"PODER DO FOGO!","DASH! CORRA COM 2 TOQUES","WALLKICK! PULE NA PAREDE",
+  "NUVEM! AVANCO NO AR COM Y","MORCEGO! SEGURE PULO E PLANE","FOGO MAIOR! SEGURE B E CARREGUE"};
+typedef struct { int sala, x, y, tipo, id; } Item; /* tipo 0 caveira 1 coracao 2 poder */
+static const Item ITENS[] = {
+ {2,10,7,2,0},{4,10,7,2,1},{7,5,10,2,2},{8,10,7,2,3},{10,10,7,2,4},{15,4,10,2,5},
+ {3,16,7,0,0},{5,10,4,0,1},{13,10,7,0,2},{14,8,7,0,3},{9,10,9,0,4},{6,10,3,0,5},
+ {1,10,8,1,0},{6,4,10,1,1},{11,4,10,1,2},{8,16,10,1,3}};
+#define NITENS 16
+/* inimigos: tipo 0 gosma 1 morcego 2 esqueleto 3 aranha */
+typedef struct { int sala, x, y, tipo; } Spawn;
+static const Spawn SPAWNS[] = {
+ {1,12,12,0},{2,15,12,0},{3,9,12,1},{3,14,12,0},{5,5,12,1},{6,10,12,2},
+ {6,15,7,1},{7,10,12,3},{8,12,12,1},{9,10,8,1},{10,6,12,1},{11,8,12,2},
+ {13,8,12,3},{14,13,12,0},{15,9,12,2},{5,10,12,0},{7,15,6,1},{11,13,7,1}};
+#define NSPAWN 18
 
-/* idioma: pares chave->texto (pt por cima de en) */
-#define MAX_LANG 4096
-static char *g_lang_chave[MAX_LANG], *g_lang_valor[MAX_LANG];
-static int g_lang_n = 0;
-static const char *lang_get(const char *chave) {
-  for (int i = g_lang_n - 1; i >= 0; i--)
-    if (!strcmp(g_lang_chave[i], chave)) return g_lang_valor[i];
-  return NULL;
-}
-static void lang_set(const char *chave, const char *valor) {
-  for (int i = 0; i < g_lang_n; i++)
-    if (!strcmp(g_lang_chave[i], chave)) {
-      free(g_lang_valor[i]); g_lang_valor[i] = strdup(valor); return;
-    }
-  if (g_lang_n < MAX_LANG) {
-    g_lang_chave[g_lang_n] = strdup(chave);
-    g_lang_valor[g_lang_n] = strdup(valor);
-    g_lang_n++;
-  }
-}
-static void lang_carregar_po(const char *path) {
-  long n; unsigned char *b = ler_arquivo(path, &n);
-  if (!b) return;
-  char *txt = (char *)b, *linha, *save = NULL;
-  char chave[128] = "";
-  for (linha = strtok_r(txt, "\n", &save); linha; linha = strtok_r(NULL, "\n", &save)) {
-    char *p;
-    if ((p = strstr(linha, "msgid \"")) != NULL) {
-      p += 7; char *fim = strrchr(p, '"');
-      if (fim) { size_t l = fim - p; if (l > 120) l = 120; memcpy(chave, p, l); chave[l] = 0; }
-    } else if ((p = strstr(linha, "msgstr \"")) != NULL && chave[0]) {
-      p += 8; char *fim = strrchr(p, '"');
-      if (fim && fim > p) {
-        char valor[512]; size_t l = fim - p; if (l > 500) l = 500;
-        memcpy(valor, p, l); valor[l] = 0;
-        /* desescapa \n \k \e \w mantendo os codigos do jogo */
-        lang_set(chave, valor);
-      }
-      chave[0] = 0;
-    }
-  }
-  free(b);
-}
+typedef struct { float x, y, vx, vy; int tipo, hp, vivo, t, dir; float x0; } Ent;
+typedef struct { float x, y, vx, vy; int vivo, dano, do_jogador, t; } Tiro;
 
-/* save original: registro cru preservado */
-#define SAVE_TAM 4580
-static unsigned char g_save[SAVE_TAM];
-static int save_campo(int off) { return (int)le32(g_save + off); }
-static void save_set_campo(int off, int v) {
-  g_save[off] = v; g_save[off+1] = v >> 8; g_save[off+2] = v >> 16; g_save[off+3] = v >> 24;
-}
-#define FLAG(i) (g_save[10 + ((i) >= 0 && (i) < 4493 ? (i) : 0)])
-static void save_novo(void) {
-  memset(g_save, 0, sizeof g_save);
-  save_set_campo(0x11A0, 0);            /* estagio */
-  save_set_campo(0x11A4, 96);           /* spawn x */
-  save_set_campo(0x11A8, 115);          /* spawn y */
-  save_set_campo(0x11AC, 0);
-  save_set_campo(0x11B0, 448);
-  save_set_campo(0x11B4, 3);            /* vidas */
-  save_set_campo(0x11B8, 3);            /* vidas max */
-  save_set_campo(0x11C8, 300);
-  save_set_campo(0x11D0, 0x68);         /* forca do pulo */
-}
-static int save_carregar(void) {
-  char path[512]; caminho(path, sizeof path, "data/save.dat");
-  long n; unsigned char *b = ler_arquivo(path, &n);
-  if (!b || n < SAVE_TAM) { free(b); return -1; }
-  memcpy(g_save, b, SAVE_TAM); free(b); return 0;
-}
-static void save_gravar(void) {
-  char path[512]; caminho(path, sizeof path, "data/save.dat");
-  FILE *f = fopen(path, "wb");
-  if (f) { fwrite(g_save, 1, SAVE_TAM, f); fclose(f); }
-}
+enum { EST_TITULO, EST_INTRO, EST_JOGO, EST_PAUSA, EST_MORTE, EST_VITORIA, EST_PODER };
+static int estado = EST_TITULO, sala = 0;
+static float px_, py_, pvx, pvy;
+static int pdir = 1, no_chao = 0, hp = 6, hpmax = 6, caveiras = 0;
+static int poderes[6], itens_pegos[NITENS], chefes[3];
+static int invuln = 0, dash_t = 0, dash_cd = 0, ar_dash = 1, carga = 0, fogo_cd = 0;
+static int ultimo_toque_dir = 0, ultimo_toque_t = -99;
+static Entrada ant;
+static Ent ents[MAXE]; static int nents = 0;
+static Tiro tiros[MAXT];
+static int chefe_hp = 0, chefe_max = 0, chefe_id = -1, chefe_t = 0;
+static float chefe_x, chefe_y, chefe_vx, chefe_vy;
+static char aviso[96]; static int aviso_t = 0;
+static int vinha_queimada[NSALAS];
+static int tem_save = 0;
+static float spawn_x = 48, spawn_y = 190; static int spawn_sala = 0;
 
-/* CSV simples: campos separados por virgula/tab, aspas opcionais */
-static int csv_campos(char *linha, char campos[][160], int max) {
-  int n = 0; char *p = linha;
-  while (*p && n < max) {
-    while (*p == ' ' || *p == '\t' || *p == '\r') p++;
-    char *ini = p;
-    if (*p == '"') { ini = ++p; while (*p && *p != '"') p++; }
-    else while (*p && *p != ',' && *p != '\t' && *p != '\r' && *p != '\n') p++;
-    size_t l = p - ini; if (l > 158) l = 158;
-    memcpy(campos[n], ini, l); campos[n][l] = 0; n++;
-    if (*p == '"') p++;
-    while (*p && *p != ',') p++;
-    if (*p == ',') p++;
+static int solido_tile(int tx, int ty) {
+  if (tx < 0 || tx >= COLS || ty < 0 || ty >= ROWS) {
+    /* aberturas nas bordas conforme saidas */
+    const Sala *s = &SALAS[sala];
+    if (tx < 0 && (s->saidas & 1) && ty >= 11 && ty <= 13) return 0;
+    if (tx >= COLS && (s->saidas & 2) && ty >= 11 && ty <= 13) return 0;
+    if (ty < 0 && (s->saidas & 4) && tx >= 8 && tx <= 11) return 0;
+    if (ty >= ROWS && (s->saidas & 8) && tx >= 8 && tx <= 11) return 0;
+    return 1;
   }
-  return n;
-}
-static int carregar_stage_dat(void) {
-  char path[512]; caminho(path, sizeof path, "data/stage.dat");
-  long n; unsigned char *b = ler_arquivo(path, &n);
-  if (!b) return -1;
-  g_stage_n = 0;
-  char *save = NULL;
-  for (char *linha = strtok_r((char *)b, "\n", &save); linha && g_stage_n < MAX_STAGES;
-       linha = strtok_r(NULL, "\n", &save)) {
-    char campos[16][160];
-    if (csv_campos(linha, campos, 16) < 16) continue;
-    for (int i = 0; i < 16; i++) g_stage[g_stage_n][i] = atoi(campos[i]);
-    g_stage_n++;
+  if (ty == 14) {                               /* chao (abertura p/ baixo) */
+    const Sala *s = &SALAS[sala];
+    if ((s->saidas & 8) && tx >= 8 && tx <= 11) return 0;
+    if (sala == 9 && tx >= 4 && tx <= 15) return 0; /* abismo da ponte */
+    return 1;
   }
-  free(b);
-  return g_stage_n;
-}
-static void liberar_surfaces(void) {
-  for (int i = 0; i < MAX_SURF; i++) { free(g_surf[i].px); g_surf[i].px = NULL; g_surf[i].w = g_surf[i].h = 0; }
-}
-static int carregar_surf(int conjunto) {
-  liberar_surfaces();
-  char rel[64], path[512];
-  snprintf(rel, sizeof rel, "data/surf%03d.dat", conjunto);
-  caminho(path, sizeof path, rel);
-  long n; unsigned char *b = ler_arquivo(path, &n);
-  if (!b) return -1;
-  int slot = 0, ok = 0; char *save = NULL;
-  for (char *linha = strtok_r((char *)b, "\n", &save); linha && slot < MAX_SURF;
-       linha = strtok_r(NULL, "\n", &save)) {
-    char campos[4][160];
-    if (csv_campos(linha, campos, 4) < 3) continue;
-    snprintf(g_surf_nome[slot], 64, "%s", campos[0]);
-    if (qda_imagem(campos[0], &g_surf[slot]) == 0) ok++;
-    slot++;
+  if (tx == 0 || tx == COLS - 1 || ty == 0) {   /* paredes/teto com aberturas */
+    const Sala *s = &SALAS[sala];
+    if (tx == 0 && (s->saidas & 1) && ty >= 11 && ty <= 13) return 0;
+    if (tx == COLS - 1 && (s->saidas & 2) && ty >= 11 && ty <= 13) return 0;
+    if (ty == 0 && (s->saidas & 4) && tx >= 8 && tx <= 11) return 0;
+    return 1;
   }
-  free(b);
-  return ok;
-}
-static int carregar_spr(int conjunto) {
-  g_frames_n = 0;
-  char rel[64], path[512];
-  snprintf(rel, sizeof rel, "data/spr%03d.dat", conjunto);
-  caminho(path, sizeof path, rel);
-  long n; unsigned char *b = ler_arquivo(path, &n);
-  if (!b) return -1;
-  char *save = NULL;
-  for (char *linha = strtok_r((char *)b, "\n", &save); linha;
-       linha = strtok_r(NULL, "\n", &save)) {
-    char campos[8][160];
-    if (csv_campos(linha, campos, 8) < 7) continue;
-    int surf = atoi(campos[0]), fw = atoi(campos[1]), fh = atoi(campos[2]);
-    int cols = atoi(campos[3]), rows = atoi(campos[4]);
-    int ox = atoi(campos[5]), oy = atoi(campos[6]);
-    for (int i = 0; i < cols * rows && g_frames_n < MAX_FRAMES; i++) {
-      Frame *f = &g_frames[g_frames_n++];
-      f->surf = surf; f->w = fw; f->h = fh;
-      f->x = ox + (cols ? (i % cols) * fw : 0);
-      f->y = oy + (cols ? (i / cols) * fh : 0);
-    }
+  const Sala *s = &SALAS[sala];
+  for (int i = 0; i < s->nplats; i++) {
+    Ret r = s->plats[i];
+    if (tx >= r.x && tx < r.x + r.w && ty == r.y) return 1;
   }
-  free(b);
-  return g_frames_n;
-}
-static int carregar_mapa(Mapa *m, int indice) {
-  free(m->tiles); m->tiles = NULL; m->w = m->h = 0;
-  if (indice < 0) return -1;
-  char rel[64], path[512];
-  snprintf(rel, sizeof rel, "map/%03d.map", indice);
-  caminho(path, sizeof path, rel);
-  long n; unsigned char *b = ler_arquivo(path, &n);
-  if (!b || n < 24) { free(b); return -1; }
-  m->w = le32(b); m->h = le32(b + 4); m->tw = le32(b + 8); m->th = le32(b + 12);
-  m->cols = le32(b + 16); m->rows = le32(b + 20);
-  if (m->w <= 0 || m->h <= 0 || m->w > 1024 || m->h > 1024 ||
-      n < 24 + (long)m->w * m->h * 2) { free(b); m->w = m->h = 0; return -1; }
-  m->tiles = malloc((size_t)m->w * m->h * 2);
-  memcpy(m->tiles, b + 24, (size_t)m->w * m->h * 2);
-  free(b);
+  if (s->vinha_x >= 0 && !vinha_queimada[sala] && tx == s->vinha_x && ty >= 8) return 1;
+  if (sala == 11 && caveiras < 6 && tx == 1 && ty >= 8) return 1; /* porta selada */
   return 0;
 }
-static int carregar_eventos(int estagio) {
-  g_eventos_n = 0;
-  char rel[64], path[512];
-  snprintf(rel, sizeof rel, "data/ev%03d.dat", estagio);
-  caminho(path, sizeof path, rel);
-  long n; unsigned char *b = ler_arquivo(path, &n);
-  if (!b) return -1;
-  char *save = NULL;
-  for (char *linha = strtok_r((char *)b, "\n", &save); linha && g_eventos_n < MAX_EVENTOS;
-       linha = strtok_r(NULL, "\n", &save)) {
-    char campos[8][160];
-    if (csv_campos(linha, campos, 8) < 5) continue;
-    Evento *e = &g_eventos[g_eventos_n];
-    memset(e, 0, sizeof *e);
-    e->op = atoi(campos[0]); e->precisa = atoi(campos[1]);
-    e->bloqueia = atoi(campos[2]); e->tx = atoi(campos[3]); e->ty = atoi(campos[4]);
-    if (campos[5][0]) snprintf(e->paramA, 64, "%s", campos[5]);
-    if (campos[6][0]) snprintf(e->paramB, 160, "%s", campos[6]);
-    g_eventos_n++;
-  }
-  free(b);
-  return g_eventos_n;
-}
-
-/* ---------- estado do jogo ---------- */
-enum { TELA_ERRO, TELA_TITULO, TELA_JOGO, TELA_PAUSA, TELA_FIM };
-static int g_tela = TELA_ERRO, g_menu = 0, g_estagio = 0, g_terreno = 1;
-static float g_px = 96, g_py = 115, g_vx = 0, g_vy = 0;
-static int g_face = 1, g_chao = 0, g_invuln = 0, g_tiro_cd = 0, g_carga = 0;
-static int g_camx = 0, g_camy = 448;
-static Entrada g_prev;
-static int g_tap_dir = 0, g_tap_t = 0, g_dash = 0;
-static char g_msg[256] = ""; static int g_msg_t = 0;
-static char g_dialogo[1024] = ""; static int g_dialogo_ativo = 0, g_dialogo_simnao = 0;
-static int g_espera = 0;
-
-#define MAX_ENT 289
-typedef struct {
-  int vivo, tipo, variante, evento, hp, dir, t, sprite;
-  float x, y, vx, vy, base_x, base_y;
-} Entidade;
-static Entidade g_ent[MAX_ENT];
-typedef struct { int vivo, dono, dano; float x, y, vx, vy; } Tiro;
-static Tiro g_tiros[64];
-
-static int tile_em(int camada, int tx, int ty) {
-  Mapa *m = &g_mapas[camada];
-  if (!m->tiles || tx < 0 || ty < 0 || tx >= m->w || ty >= m->h) return 0xFFFF;
-  return m->tiles[ty * m->w + tx];
-}
-static int camada_colisao(void) { return g_mapas[1].tiles ? 1 : 0; }
-static int solido_px(float x, float y) {
-  Mapa *m = &g_mapas[camada_colisao()];
-  if (!m->tiles || m->tw <= 0) return 0;
-  int t = tile_em(camada_colisao(), (int)(x / m->tw), (int)(y / m->th));
-  int lim = (g_terreno >= 1 && g_terreno <= 9) ? TERRENO_SOLIDO[g_terreno] : 0x32;
-  return t != 0xFFFF && t >= lim;
-}
-static int caixa_solida(float x, float y, float w, float h) {
-  return solido_px(x, y) || solido_px(x + w - 1, y) ||
-         solido_px(x, y + h - 1) || solido_px(x + w - 1, y + h - 1) ||
-         solido_px(x + w / 2, y + h - 1);
-}
-static void dizer(const char *t) { snprintf(g_msg, sizeof g_msg, "%s", t); g_msg_t = 300; }
-
-static int carregar_estagio(int estagio, int spawn_x, int spawn_y) {
-  if (estagio < 0 || estagio >= g_stage_n) return -1;
-  g_estagio = estagio;
-  int *rec = g_stage[estagio];
-  carregar_surf(rec[0]);
-  carregar_spr(rec[1]);
-  for (int i = 0; i < 3; i++) {
-    carregar_mapa(&g_mapas[i], rec[2 + i]);
-    g_tileset[i] = rec[5 + i];
-  }
-  g_terreno = rec[15];
-  carregar_eventos(estagio);
-  memset(g_ent, 0, sizeof g_ent);
-  memset(g_tiros, 0, sizeof g_tiros);
-  g_px = spawn_x; g_py = spawn_y; g_vx = g_vy = 0;
-  g_camx = (int)g_px - 160; g_camy = (int)g_py - 120;
-  /* entidades dos eventos visiveis sao criadas no frame (spawn window) */
+static int colide(float x, float y, float w, float h) {
+  int x0 = (int)floorf(x / TILE), x1 = (int)floorf((x + w - 1) / TILE);
+  int y0 = (int)floorf(y / TILE), y1 = (int)floorf((y + h - 1) / TILE);
+  for (int ty = y0; ty <= y1; ty++) for (int tx = x0; tx <= x1; tx++)
+    if (solido_tile(tx, ty)) return 1;
   return 0;
 }
-static void spawn_entidade(Evento *e, int idx) {
-  /* ParamA: TTTT-K-args */
-  int tipo = atoi(e->paramA);
-  char kind = 0; int args[4] = {0,0,0,0}, na = 0;
-  const char *p = strchr(e->paramA, '-');
-  if (p) {
-    kind = p[1];
-    const char *q = p + 2;
-    while (*q && na < 4) {
-      if (*q == '-') { args[na++] = atoi(q + 1); q++; while (*q && *q != '-') q++; }
-      else q++;
-    }
+static void entrar_sala(int nova, int lado) {
+  sala = nova;
+  if (lado == 0) { px_ = 18; py_ = 190; }
+  else if (lado == 1) { px_ = FB_W - 34; py_ = 190; }
+  else if (lado == 2) { px_ = 152; py_ = 18; pvy = 1; }
+  else if (lado == 3) { px_ = 152; py_ = FB_H - 70; pvy = -7.5f; }
+  memset(tiros, 0, sizeof tiros);
+  nents = 0;
+  for (int i = 0; i < NSPAWN && nents < MAXE; i++) if (SPAWNS[i].sala == sala) {
+    Ent *e = &ents[nents++];
+    e->x = SPAWNS[i].x * TILE; e->y = SPAWNS[i].y * TILE;
+    e->x0 = e->x; e->vx = e->vy = 0; e->tipo = SPAWNS[i].tipo;
+    e->hp = e->tipo == 2 ? 4 : 2; e->vivo = 1; e->t = rand() % 60; e->dir = -1;
   }
-  for (int i = 1; i < MAX_ENT; i++) if (!g_ent[i].vivo) {
-    Entidade *en = &g_ent[i];
-    memset(en, 0, sizeof *en);
-    en->vivo = 1; en->tipo = tipo; en->evento = idx;
-    en->variante = (kind == 'A' || kind == 'J') ? args[0] : 0;
-    en->x = en->base_x = e->tx * 32 + 16;
-    en->y = en->base_y = e->ty * 32 + 16;
-    en->dir = 1; en->hp = 3; en->t = i * 13;
-    en->sprite = tipo; /* frame aproximado: handlers originais animam por tipo */
-    e->ativo = 1;
-    return;
+  chefe_id = -1;
+  if (sala == 4 && !chefes[0]) chefe_id = 0;
+  if (sala == 10 && !chefes[1]) chefe_id = 1;
+  if (sala == 12 && !chefes[2]) chefe_id = 2;
+  if (chefe_id >= 0) {
+    chefe_max = chefe_hp = chefe_id == 0 ? 18 : chefe_id == 1 ? 24 : 36;
+    chefe_x = 240; chefe_y = 160; chefe_vx = chefe_vy = 0; chefe_t = 0;
+    snprintf(aviso, sizeof aviso, "%s", chefe_id == 0 ? "GOLEM DE PEDRA!" :
+             chefe_id == 1 ? "MAGO DA CAVERNA!" : "O HEROI! DEVOLVA MEUS PODERES!");
+    aviso_t = 150; som(6);
   }
+  musica(SALAS[sala].zona == Z_ALTAR ? 2 : SALAS[sala].zona >= Z_TORRE ? 1 : 0);
 }
-static void executar_programa(Evento *e, int idx);
-static void iniciar_evento(int idx) {
-  if (idx < 0 || idx >= g_eventos_n) return;
-  Evento *e = &g_eventos[idx];
-  if (e->op == 5) { /* flag de progresso dos 4 primeiros digitos */
-    int f = atoi(e->paramB);
-    if (f > 0 && f < 4493) FLAG(f) = 1;
-    return;
-  }
-  executar_programa(e, idx);
+static void novo_jogo(void) {
+  hp = hpmax = 6; caveiras = 0;
+  memset(poderes, 0, sizeof poderes); memset(itens_pegos, 0, sizeof itens_pegos);
+  memset(chefes, 0, sizeof chefes); memset(vinha_queimada, 0, sizeof vinha_queimada);
+  spawn_sala = 0; spawn_x = 48; spawn_y = 190;
+  entrar_sala(0, 0); px_ = 48; py_ = 190; pvx = pvy = 0;
+  estado = EST_INTRO;
 }
-static void executar_programa(Evento *e, int idx) {
-  /* ParamB: passos '/' alternativas '.' guard-subop-args */
-  char prog[160]; snprintf(prog, sizeof prog, "%s", e->paramB);
-  if (!prog[0] || !strcmp(prog, "*")) return;
-  int so_digitos = 1;
-  for (char *p = prog; *p; p++) if (!isdigit((unsigned char)*p)) so_digitos = 0;
-  if (so_digitos) return; /* id puro, nao e programa */
-  char *save1 = NULL;
-  for (char *passo = strtok_r(prog, "/", &save1); passo;
-       passo = strtok_r(NULL, "/", &save1)) {
-    char alt_txt[160]; snprintf(alt_txt, sizeof alt_txt, "%s", passo);
-    char *save2 = NULL; int executou = 0;
-    for (char *alt = strtok_r(alt_txt, ".", &save2); alt && !executou;
-         alt = strtok_r(NULL, ".", &save2)) {
-      int campos[12], nc = 0;
-      char copia[160]; snprintf(copia, sizeof copia, "%s", alt);
-      char *p = copia;
-      while (*p && nc < 12) {
-        campos[nc++] = atoi(p);
-        while (*p && *p != '-') p++;
-        if (*p == '-') {
-          if (isdigit((unsigned char)p[1]) && nc > 0 && p > copia && p[-1] == '-') {}
-          p++;
-          if (*p == '-') { /* sinal */ }
-        }
-      }
-      if (nc < 2) continue;
-      int guard = campos[0], subop = campos[1];
-      if (guard > 0 && guard < 4493 && !FLAG(guard)) continue;
-      executou = 1;
-      int *a = campos + 2;
-      switch (subop) {
-        case 0: /* carregar estagio: a = estagio, tileX, tileY, scrollX, scrollY */
-          if (nc >= 5) {
-            save_set_campo(0x11A0, a[0]);
-            carregar_estagio(a[0], a[1] * 32 + 16, a[2] * 32 + 19);
-            if (nc >= 7) { g_camx = a[3]; g_camy = a[4]; }
-          }
-          break;
-        case 3: { /* dialogo tkNNN:i */
-          char chave[32];
-          snprintf(chave, sizeof chave, "tk%03d:%d", g_estagio, nc >= 3 ? a[0] : 0);
-          const char *txt = lang_get(chave);
-          if (!txt) {
-            char rel[64], path[512];
-            snprintf(rel, sizeof rel, "data/tk%03d.dat", g_estagio);
-            caminho(path, sizeof path, rel);
-            long n; unsigned char *b = ler_arquivo(path, &n);
-            if (b) {
-              int alvo = nc >= 3 ? a[0] : 0, linha_i = 0; char *sv = NULL;
-              for (char *l = strtok_r((char *)b, "\n", &sv); l;
-                   l = strtok_r(NULL, "\n", &sv), linha_i++)
-                if (linha_i == alvo) { snprintf(g_dialogo, sizeof g_dialogo, "%s", l); break; }
-              free(b);
-            } else snprintf(g_dialogo, sizeof g_dialogo, "(sem texto: %s)", chave);
-          } else snprintf(g_dialogo, sizeof g_dialogo, "%s", txt);
-          g_dialogo_ativo = 1;
-          g_dialogo_simnao = strstr(g_dialogo, "\\w") != NULL;
-          break;
-        }
-        case 4: if (nc >= 3 && a[0] > 0 && a[0] < 4493) FLAG(a[0]) = 1; break;
-        case 5: if (nc >= 3 && a[0] > 0 && a[0] < 4493) FLAG(a[0]) = 0; break;
-        case 7: e->morto = 1; e->op = -1; break;
-        case 8: for (int i = 1; i < MAX_ENT; i++)
-                  if (g_ent[i].vivo && g_ent[i].evento == idx) g_ent[i].vivo = 0;
-                e->ativo = 0; break;
-        case 9: if (nc >= 3) pedir_som(a[0]); break;
-        case 12: if (nc >= 3) g_musica_pedido = a[0]; break;
-        case 13: /* salvar na estatua */
-          save_set_campo(0x11A0, g_estagio);
-          save_set_campo(0x11A4, (int)g_px);
-          save_set_campo(0x11A8, (int)g_py);
-          save_gravar();
-          dizer("Jogo salvo!");
-          break;
-        case 17: if (nc >= 3) g_espera = a[0]; break;
-        case 80: dizer("Uma alma foi recuperada!"); break;
-        default: break; /* 10,15,16,99: sem efeito visual aqui */
-      }
-    }
-  }
+static const char *SAVE_PATH = "sdmc:/akuji3ds-save.bin";
+static void salvar(void) {
+  FILE *f = fopen(SAVE_PATH, "wb");
+  if (!f) f = fopen("/tmp/akuji3ds-save.bin", "wb");
+  if (!f) return;
+  int dados[8 + 6 + NITENS + 3 + NSALAS];
+  dados[0] = 0x414B4A49; dados[1] = sala; dados[2] = hp; dados[3] = hpmax;
+  dados[4] = caveiras; dados[5] = spawn_sala;
+  dados[6] = (int)spawn_x; dados[7] = (int)spawn_y;
+  memcpy(dados + 8, poderes, sizeof poderes);
+  memcpy(dados + 14, itens_pegos, sizeof itens_pegos);
+  memcpy(dados + 14 + NITENS, chefes, sizeof chefes);
+  memcpy(dados + 17 + NITENS, vinha_queimada, sizeof vinha_queimada);
+  fwrite(dados, sizeof dados, 1, f); fclose(f); tem_save = 1;
 }
-
-static int poder(int i) { return g_save[i]; } /* Head[4..7] habilidades */
-static void dano_jogador(void) {
-  if (g_invuln > 0) return;
-  int vidas = save_campo(0x11B4) - 1;
-  save_set_campo(0x11B4, vidas);
-  g_invuln = 100; g_vy = -4;
-  pedir_som(22);
-  if (vidas < 0) { g_tela = TELA_FIM; }
-  else dizer("Ai! Akuji se machucou.");
+static int carregar(void) {
+  FILE *f = fopen(SAVE_PATH, "rb");
+  if (!f) f = fopen("/tmp/akuji3ds-save.bin", "rb");
+  if (!f) return 0;
+  int dados[8 + 6 + NITENS + 3 + NSALAS];
+  int ok = fread(dados, sizeof dados, 1, f) == 1 && dados[0] == 0x414B4A49;
+  fclose(f);
+  if (!ok) return 0;
+  hp = dados[2]; hpmax = dados[3]; caveiras = dados[4];
+  spawn_sala = dados[5]; spawn_x = dados[6]; spawn_y = dados[7];
+  memcpy(poderes, dados + 8, sizeof poderes);
+  memcpy(itens_pegos, dados + 14, sizeof itens_pegos);
+  memcpy(chefes, dados + 14 + NITENS, sizeof chefes);
+  memcpy(vinha_queimada, dados + 17 + NITENS, sizeof vinha_queimada);
+  entrar_sala(spawn_sala, 0); px_ = spawn_x; py_ = spawn_y;
+  estado = EST_JOGO;
+  return 1;
 }
-static void atirar(float x, float y, float vx, float vy, int dono, int dano) {
-  for (int i = 0; i < 64; i++) if (!g_tiros[i].vivo) {
-    g_tiros[i].vivo = 1; g_tiros[i].dono = dono; g_tiros[i].dano = dano;
-    g_tiros[i].x = x; g_tiros[i].y = y; g_tiros[i].vx = vx; g_tiros[i].vy = vy;
-    return;
-  }
+int motor_iniciar(const char *dir) {
+  (void)dir; /* embutido: nao precisa de arquivos */
+  srand(12345);
+  FILE *f = fopen(SAVE_PATH, "rb");
+  if (!f) f = fopen("/tmp/akuji3ds-save.bin", "rb");
+  tem_save = f != NULL; if (f) fclose(f);
+  estado = EST_TITULO; sala = 0; px_ = 48; py_ = 190;
+  entrar_sala(0, 0); px_ = 48; py_ = 190;
+  musica(0);
+  return 0;
 }
-static void atualizar_jogo(Entrada in) {
-  if (g_espera > 0) { g_espera--; return; }
-  if (g_dialogo_ativo) {
-    if ((in.confirma && !g_prev.confirma) || (in.pulo && !g_prev.pulo) ||
-        (in.fogo && !g_prev.fogo)) g_dialogo_ativo = 0;
-    return;
-  }
-  if (in.pausa && !g_prev.pausa) { g_tela = TELA_PAUSA; return; }
-  /* spawn window: eventos perto da camera */
-  for (int i = 0; i < g_eventos_n; i++) {
-    Evento *e = &g_eventos[i];
-    if (e->morto || e->op < 0) continue;
-    if (e->bloqueia > 0 && e->bloqueia < 4493 && FLAG(e->bloqueia) == 1) {
-      e->morto = 1; continue;
-    }
-    if (e->precisa > 0 && e->precisa < 4493 && !FLAG(e->precisa)) continue;
-    int ex = e->tx * 32, ey = e->ty * 32;
-    int perto = ex > g_camx - 96 && ex < g_camx + FB_W + 96 &&
-                ey > g_camy - 96 && ey < g_camy + FB_H + 96;
-    if ((perto || e->op == 4) && !e->ativo && e->paramA[0] && isdigit((unsigned char)e->paramA[0]))
-      spawn_entidade(e, i);
-    if (e->op == 4) iniciar_evento(i);
-    /* toque */
-    if ((e->op == 0 || e->op == 1 || e->op == 9) &&
-        fabsf(ex + 16 - g_px) < 30 && fabsf(ey + 16 - (g_py - 18)) < 42) {
-      if (e->op == 0 || e->op == 9 ||
-          ((in.cima && !g_prev.cima) || (in.confirma && !g_prev.confirma))) {
-        iniciar_evento(i);
-        if (e->op == 9) e->morto = 1;
-      }
-    }
-  }
-  /* jogador */
-  int arma = save_campo(0x11CC);
-  float vel = 2.2f;
-  int dir_in = (in.dir ? 1 : 0) - (in.esq ? 1 : 0);
-  if (dir_in != 0 && dir_in != (g_prev.dir ? 1 : g_prev.esq ? -1 : 0)) {
-    if (poder(4) && g_tap_dir == dir_in && g_tap_t > 0) g_dash = 40;
-    g_tap_dir = dir_in; g_tap_t = 30;
-  }
-  if (g_tap_t > 0) g_tap_t--;
-  if (g_dash > 0) { g_dash--; vel = 4.4f; }
-  g_vx = dir_in * vel;
-  if (dir_in) g_face = dir_in;
-  if (in.pulo && !g_prev.pulo) {
-    if (g_chao) { g_vy = -7.4f; g_chao = 0; pedir_som(5); }
-    else if (poder(5) && (caixa_solida(g_px - 12, g_py - 34, 4, 30) ||
-                          caixa_solida(g_px + 8, g_py - 34, 4, 30))) {
-      g_vy = -7.0f; g_vx = -g_face * 3.0f; /* wallkick Jump++ */
-    } else if (poder(6) && (in.especial && !g_prev.especial)) {
-      g_vx = g_face * 6.0f; g_vy = 0; g_invuln = 30; /* airdash Cloud */
-    }
-  }
-  if (poder(6) && in.especial && !g_prev.especial && !g_chao) {
-    g_vx = g_face * 6.0f; g_vy = 0; g_invuln = 30;
-  }
-  g_vy += 0.35f;
-  if (poder(7) && in.pulo && g_vy > 1.2f) g_vy = 1.2f; /* glide Bat */
-  if (g_vy > 9) g_vy = 9;
-  /* fogo / carga */
-  if (arma > 0 && in.fogo) {
-    g_carga++;
-    if (g_tiro_cd <= 0 && arma < 3) {
-      atirar(g_px + g_face * 14, g_py - 22, g_face * 5.5f, 0, 0, arma);
-      g_tiro_cd = 14; pedir_som(10);
-    }
-  } else {
-    if (arma == 3 && g_carga > 10)
-      atirar(g_px + g_face * 14, g_py - 22, g_face * 6.0f, 0, 0,
-             g_carga >= 60 ? 5 : 2);
-    g_carga = 0;
-  }
-  if (g_tiro_cd > 0) g_tiro_cd--;
-  if (g_invuln > 0) g_invuln--;
-  if (g_msg_t > 0) g_msg_t--;
-  /* movimento com colisao (caixa 20x36, origem nos pes) */
-  g_px += g_vx;
-  if (caixa_solida(g_px - 10, g_py - 36, 20, 36)) {
-    while (caixa_solida(g_px - 10, g_py - 36, 20, 36)) g_px -= g_vx > 0 ? 1 : -1;
-  }
-  g_py += g_vy; g_chao = 0;
-  if (caixa_solida(g_px - 10, g_py - 36, 20, 36)) {
-    if (g_vy > 0) { while (caixa_solida(g_px - 10, g_py - 36, 20, 36)) g_py -= 1; g_chao = 1; }
-    else if (g_vy < 0) { while (caixa_solida(g_px - 10, g_py - 36, 20, 36)) g_py += 1; }
-    g_vy = 0;
-  }
-  if (caixa_solida(g_px - 10, g_py - 35, 20, 36) == 0 &&
-      caixa_solida(g_px - 10, g_py - 34, 20, 36)) g_chao = 1;
-  /* tile que mata */
-  {
-    Mapa *m = &g_mapas[camada_colisao()];
-    if (m->tiles && m->tw > 0) {
-      int t = tile_em(camada_colisao(), (int)(g_px / m->tw), (int)((g_py - 4) / m->th));
-      int mata = (g_terreno >= 1 && g_terreno <= 9) ? TERRENO_MATA[g_terreno] : 29;
-      if (t == mata) dano_jogador();
-    }
-  }
-  /* entidades: comportamento generico por faixa de tipo */
-  for (int i = 1; i < MAX_ENT; i++) {
-    Entidade *en = &g_ent[i];
-    if (!en->vivo) continue;
-    en->t++;
-    if (en->tipo >= 22 && en->tipo <= 80) {
-      /* monstros/chefes: patrulha ou persegue devagar */
-      float dx = g_px - en->x;
-      if (fabsf(dx) < 150 && fabsf(g_py - en->y) < 80)
-        en->x += (dx > 0 ? 0.7f : -0.7f);
-      else {
-        en->x += en->dir * 0.55f;
-        if (fabsf(en->x - en->base_x) > 64) en->dir *= -1;
-      }
-      if (fabsf(en->x - g_px) < 24 && fabsf(en->y - (g_py - 18)) < 34)
-        dano_jogador();
-    }
-    if (en->tipo == 36) { /* item caindo / pickup */
-      en->vy += 0.3f; en->y += en->vy;
-      if (caixa_solida(en->x - 8, en->y - 8, 16, 16)) { en->y -= en->vy; en->vy = 0; }
-      if (fabsf(en->x - g_px) < 24 && fabsf(en->y - (g_py - 18)) < 36) {
-        en->vivo = 0;
-        int c = save_campo(0x11C4) + 1;
-        save_set_campo(0x11C4, c);
-        dizer("Pedra de mana!");
-        pedir_som(16);
-      }
-    }
-  }
-  /* tiros */
-  for (int i = 0; i < 64; i++) {
-    Tiro *t = &g_tiros[i];
-    if (!t->vivo) continue;
-    t->x += t->vx; t->y += t->vy;
-    if (caixa_solida(t->x - 3, t->y - 3, 6, 6)) { t->vivo = 0; continue; }
-    if (!t->dono) {
-      for (int j = 1; j < MAX_ENT; j++) {
-        Entidade *en = &g_ent[j];
-        if (en->vivo && en->tipo >= 22 && fabsf(en->x - t->x) < 22 &&
-            fabsf(en->y - t->y) < 28) {
-          en->hp -= t->dano; t->vivo = 0;
-          if (en->hp <= 0) {
-            en->vivo = 0;
-            if (en->evento >= 0) {
-              Evento *e = &g_eventos[en->evento];
-              e->ativo = 0;
-              if (e->op == 5 || e->op == 7) iniciar_evento(en->evento);
-            }
-            pedir_som(22);
-          }
-          break;
-        }
-      }
-    }
-  }
-  /* camera */
-  int alvo_x = (int)g_px - 160, alvo_y = (int)g_py - 140;
-  g_camx += (alvo_x - g_camx) / 6;
-  g_camy += (alvo_y - g_camy) / 6;
-  Mapa *m = &g_mapas[camada_colisao()];
-  if (m->tiles) {
-    int maxx = m->w * m->tw - FB_W, maxy = m->h * m->th - FB_H;
-    if (g_camx < 0) g_camx = 0; if (maxx > 0 && g_camx > maxx) g_camx = maxx;
-    if (g_camy < 0) g_camy = 0; if (maxy > 0 && g_camy > maxy) g_camy = maxy;
-  }
-  /* relogio */
-  int ticks = save_campo(0x11C0) + 1;
-  if (ticks >= 60) { ticks = 0; save_set_campo(0x11BC, save_campo(0x11BC) + 1); }
-  save_set_campo(0x11C0, ticks);
+uint32_t *motor_fb(void) { return fb; }
+const char *motor_erro(void) { return ""; }
+const char *motor_dir_dados(void) { return "embutido"; }
+int motor_tem_dados(void) { return 1; }
+int motor_musica_pedido(void) { int m = musica_pedido; musica_pedido = -1; return m; }
+int motor_som_pedido(void) {
+  if (!som_n) return -1;
+  int v = som_fila[som_i]; som_i = (som_i + 1) % 16; som_n--; return v;
+}
+const char *motor_status(void) {
+  static char buf[512];
+  snprintf(buf, sizeof buf,
+    "AKUJI THE DEMON 3DS\n%s\nVida %d/%d  Caveiras %d/6\nPoderes: %s%s%s%s%s%s\n"
+    "D-Pad andar  A pular\nB/X fogo  Y/R nuvem\nSTART pausa  SELECT salvar",
+    SALAS[sala].nome, hp, hpmax, caveiras,
+    poderes[0] ? "FOGO " : "", poderes[1] ? "DASH " : "",
+    poderes[2] ? "WALLKICK " : "", poderes[3] ? "NUVEM " : "",
+    poderes[4] ? "MORCEGO " : "", poderes[5] ? "FOGO+ " : "");
+  return buf;
+}
+void motor_debug(char *buf, int cap) {
+  snprintf(buf, cap, "estado=%d sala=%d x=%.0f y=%.0f hp=%d caveiras=%d poderes=%d%d%d%d%d%d chefes=%d%d%d",
+    estado, sala, px_, py_, hp, caveiras, poderes[0], poderes[1], poderes[2],
+    poderes[3], poderes[4], poderes[5], chefes[0], chefes[1], chefes[2]);
 }
 
 /* ---------- desenho ---------- */
-static void desenhar_camada(int camada) {
-  Mapa *m = &g_mapas[camada];
-  int slot = g_tileset[camada];
-  if (!m->tiles || slot < 0 || slot >= MAX_SURF || !g_surf[slot].px) return;
-  int tx0 = g_camx / m->tw, ty0 = g_camy / m->th;
-  for (int ty = ty0; ty < ty0 + FB_H / m->th + 2; ty++)
-    for (int tx = tx0; tx < tx0 + FB_W / m->tw + 2; tx++) {
-      int t = tile_em(camada, tx, ty);
-      if (t == 0xFFFF || m->cols <= 0 || t >= m->cols * m->rows) continue;
-      int sx = (t % m->cols) * m->tw, sy = (t / m->cols) * m->th;
-      blit(&g_surf[slot], sx, sy, m->tw, m->th,
-           tx * m->tw - g_camx, ty * m->th - g_camy, camada > 0);
+static const uint32_t ZBG[5][3] = {
+ {0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0}};
+static void fundo(void) {
+  int z = SALAS[sala].zona;
+  uint32_t base = z == 0 ? C(38,32,58) : z == 1 ? C(30,44,40) : z == 2 ? C(44,34,24) :
+                  z == 3 ? C(24,30,64) : C(52,24,40);
+  uint32_t tij = z == 0 ? C(44,38,66) : z == 1 ? C(36,52,46) : z == 2 ? C(52,41,28) :
+                 z == 3 ? C(30,37,74) : C(61,30,47);
+  rect(0, 0, FB_W, FB_H, base);
+  for (int y = 0; y < ROWS; y++) for (int x = 0; x < COLS; x++) {
+    if ((x + y) % 2 == 0) rect(x * TILE, y * TILE, TILE, TILE, tij);
+    rect(x * TILE, y * TILE + 15, TILE, 1, base);
+    if ((x + y) % 2) rect(x * TILE + 8, y * TILE, 1, TILE, base);
+  }
+  /* janelas com lua na torre/altar, tochas nas outras */
+  if (z >= 3) {
+    for (int i = 0; i < 3; i++) {
+      int wx = 40 + i * 110;
+      rect(wx, 26, 34, 48, C(12,16,44)); rect(wx, 26, 34, 3, C(90,80,60));
+      rect(wx + 15, 26, 3, 48, C(90,80,60));
+      rect(wx + 20, 34, 8, 8, C(240,236,200));
     }
+  } else {
+    for (int i = 0; i < 3; i++) {
+      int tx = 52 + i * 108, chama = (frame_n / 6 + i) % 3;
+      rect(tx, 52, 4, 14, C(90,60,30));
+      rect(tx - 3, 40 - chama, 10, 12, C(255,140,30));
+      rect(tx - 1, 44 - chama, 6, 8, C(255,220,90));
+    }
+  }
+  (void)ZBG;
 }
-static void desenhar_frame_sprite(int frame, int x, int y) {
-  if (frame < 0 || frame >= g_frames_n) return;
-  Frame *f = &g_frames[frame];
-  if (f->surf < 0 || f->surf >= MAX_SURF) return;
-  blit(&g_surf[f->surf], f->x, f->y, f->w, f->h, x - f->w / 2, y - f->h, 1);
+static void desenhar_tiles(void) {
+  int z = SALAS[sala].zona;
+  uint32_t pedra = z == 1 ? C(70,96,84) : z == 2 ? C(110,84,52) : z == 3 ? C(76,88,140) :
+                   z == 4 ? C(120,64,88) : C(92,82,124);
+  uint32_t topo = z == 1 ? C(120,170,130) : z == 2 ? C(170,130,80) : z == 3 ? C(140,160,220) :
+                  z == 4 ? C(200,110,140) : C(150,140,190);
+  for (int ty = 0; ty < ROWS; ty++) for (int tx = 0; tx < COLS; tx++)
+    if (solido_tile(tx, ty)) {
+      rect(tx * TILE, ty * TILE, TILE, TILE, pedra);
+      rect(tx * TILE, ty * TILE, TILE, 4, topo);
+      rect(tx * TILE, ty * TILE + 12, TILE, 2, C(0,0,0));
+      px(tx * TILE + ((tx * 7 + ty * 3) % 12) + 2, ty * TILE + 7, C(0,0,0));
+    }
+  const Sala *s = &SALAS[sala];
+  for (int i = 0; i < s->nesp; i++) {
+    Ret r = s->espinhos[i];
+    for (int x = r.x * TILE; x < (r.x + r.w) * TILE; x += 8)
+      for (int k = 0; k < 8; k++) rect(x + k, r.y * TILE + 14 - (k < 4 ? k * 3 : (7 - k) * 3), 1, 2, C(220,220,230));
+  }
+  if (s->vinha_x >= 0 && !vinha_queimada[sala])
+    for (int y = 8 * TILE; y < 14 * TILE; y += 6) {
+      rect(s->vinha_x * TILE + 6, y, 4, 6, C(40,140,60));
+      rect(s->vinha_x * TILE + 1, y + 2, 5, 4, C(60,180,80));
+      rect(s->vinha_x * TILE + 10, y + 3, 5, 4, C(60,180,80));
+    }
+  if (sala == 11 && caveiras < 6) {
+    rect(TILE, 8 * TILE, TILE, 6 * TILE, C(90,70,40));
+    for (int i = 0; i < 6; i++)
+      rect(TILE + 4 + (i % 2) * 6, 8 * TILE + 8 + i * 14, 4, 4,
+           i < caveiras ? C(120,240,255) : C(50,50,60));
+  }
+  if (s->placa_x >= 0) {
+    rect(s->placa_x * TILE + 2, 12 * TILE + 4, 12, 10, C(140,100,50));
+    rect(s->placa_x * TILE + 7, 13 * TILE, 2, TILE, C(100,70,35));
+    texto(s->placa_x * TILE + 5, 12 * TILE + 6, 1, C(60,40,20), "!");
+  }
+  if (s->estatua_x >= 0) {
+    int ex = s->estatua_x * TILE;
+    rect(ex + 3, 11 * TILE, 10, 12, C(170,170,190));
+    rect(ex + 5, 10 * TILE + 6, 6, 8, C(200,200,220));
+    rect(ex + 1, 13 * TILE, 14, 4, C(120,120,140));
+    if ((frame_n / 20) % 2) texto(ex - 6, 10 * TILE - 8, 1, C(255,240,160), "SALVAR");
+  }
+}
+static void desenhar_akuji(int x, int y, int dir, int andando) {
+  uint32_t rosa = C(255,150,190), rosa2 = C(230,100,150), esc = C(120,40,80);
+  int passo = andando ? (frame_n / 6) % 2 : 0;
+  rect(x - dir * 8, y + 17, 8, 4, rosa2);                    /* rabo */
+  rect(x + (dir > 0 ? -5 : 17), y + 6, 7, 11, esc);          /* asa */
+  rect(x + 3, y + 21, 5, 5 - passo, rosa2);                  /* pernas */
+  rect(x + 11, y + 21, 5, 4 + passo, rosa2);
+  rect(x + 1, y + 10, 17, 12, rosa);                         /* corpo */
+  rect(x + 1, y + 18, 17, 4, C(90,40,120));
+  rect(x + (dir > 0 ? 16 : -2), y + 12, 5, 8, rosa);         /* braco */
+  rect(x, y, 19, 12, rosa);                                  /* cabeca */
+  rect(x - 1, y - 6, 4, 7, C(255,240,200));                  /* chifres */
+  rect(x + 16, y - 6, 4, 7, C(255,240,200));
+  rect(x - 4, y + 3, 4, 6, rosa2);                           /* orelhas */
+  rect(x + 19, y + 3, 4, 6, rosa2);
+  rect(x + 3, y - 2, 13, 4, C(160,60,140));                  /* cabelo */
+  int olho = dir > 0 ? x + 12 : x + 4;
+  rect(olho, y + 5, 4, 5, C(30,10,30));
+  px(olho + 1, y + 6, C(255,255,255)); px(olho + 2, y + 6, C(255,255,255));
+  rect(x + 8, y + 11, 4, 1, esc);
+  rect(x + (dir > 0 ? 15 : 2), y + 9, 3, 3, C(255,110,160)); /* bochecha */
+}
+static void desenhar_inimigo(Ent *e) {
+  int x = (int)e->x, y = (int)e->y;
+  if (e->tipo == 0) { /* gosma */
+    int pula = abs((frame_n / 5 + e->t) % 6 - 3);
+    rect(x, y + 8 - pula, 16, 8 + pula, C(80,220,120));
+    rect(x + 3, y + 5 - pula, 3, 4, C(20,60,30));
+    rect(x + 10, y + 5 - pula, 3, 4, C(20,60,30));
+  } else if (e->tipo == 1) { /* morcego */
+    int asa = (frame_n / 4) % 2 ? -4 : 2;
+    rect(x - 6, y + 4 + asa, 8, 4, C(90,60,140));
+    rect(x + 14, y + 4 + asa, 8, 4, C(90,60,140));
+    rect(x + 3, y + 2, 10, 10, C(130,90,190));
+    rect(x + 5, y + 5, 2, 2, C(255,60,60)); rect(x + 10, y + 5, 2, 2, C(255,60,60));
+  } else if (e->tipo == 2) { /* esqueleto */
+    rect(x + 3, y, 10, 9, C(235,230,210));
+    rect(x + 5, y + 3, 2, 3, C(20,20,30)); rect(x + 9, y + 3, 2, 3, C(20,20,30));
+    rect(x + 4, y + 9, 8, 7, C(210,205,190));
+    rect(x + 4, y + 16, 3, 6, C(210,205,190)); rect(x + 9, y + 16, 3, 6, C(210,205,190));
+    rect(x + (e->dir > 0 ? 12 : 0), y + 8, 4, 3, C(180,180,200));
+  } else { /* aranha */
+    for (int i = 0; i < 4; i++) {
+      rect(x - 4, y + 4 + i * 3, 6, 2, C(60,40,80));
+      rect(x + 14, y + 4 + i * 3, 6, 2, C(60,40,80));
+    }
+    rect(x + 2, y + 2, 12, 11, C(100,70,140));
+    rect(x + 5, y + 5, 2, 2, C(255,80,80)); rect(x + 9, y + 5, 2, 2, C(255,80,80));
+  }
+}
+static void desenhar_chefe(void) {
+  int x = (int)chefe_x, y = (int)chefe_y;
+  if (chefe_id == 0) { /* golem */
+    rect(x, y, 40, 44, C(120,120,135)); rect(x + 6, y - 14, 28, 16, C(140,140,155));
+    rect(x + 11, y - 8, 5, 5, C(255,80,40)); rect(x + 24, y - 8, 5, 5, C(255,80,40));
+    rect(x - 12, y + 4, 12, 30, C(105,105,120)); rect(x + 40, y + 4, 12, 30, C(105,105,120));
+    rect(x + 4, y + 44, 12, 14, C(105,105,120)); rect(x + 24, y + 44, 12, 14, C(105,105,120));
+    rect(x + 14, y + 14, 12, 12, C(255,160,60));
+  } else if (chefe_id == 1) { /* mago */
+    rect(x + 4, y + 12, 24, 38, C(70,40,140));
+    rect(x + 8, y, 16, 14, C(240,200,170));
+    rect(x + 2, y - 12, 28, 6, C(50,30,110)); rect(x + 9, y - 24, 14, 13, C(60,36,130));
+    rect(x + 11, y + 5, 3, 3, C(30,20,60)); rect(x + 19, y + 5, 3, 3, C(30,20,60));
+    rect(x + 28, y - 6, 3, 34, C(140,100,50)); rect(x + 25, y - 12, 9, 9, C(160,240,255));
+  } else { /* heroi */
+    rect(x + 6, y + 14, 22, 34, C(220,225,240));
+    rect(x + 6, y + 14, 22, 10, C(60,90,200));
+    rect(x + 9, y, 16, 15, C(250,210,175));
+    rect(x + 8, y - 4, 18, 6, C(240,200,70));
+    rect(x + 12, y + 6, 3, 3, C(30,40,80)); rect(x + 20, y + 6, 3, 3, C(30,40,80));
+    rect(x - 8, y + 16, 12, 26, C(200,60,60));
+    rect(x + 28, y + 10, 4, 30, C(230,235,245)); rect(x + 26, y + 8, 8, 4, C(240,200,70));
+    rect(x + 8, y + 48, 7, 12, C(80,80,110)); rect(x + 20, y + 48, 7, 12, C(80,80,110));
+  }
+  /* barra do chefe */
+  rect(60, 26, 200, 8, C(40,20,30));
+  rect(61, 27, 198 * chefe_hp / chefe_max, 6, C(255,70,70));
+}
+static void desenhar_item(const Item *it) {
+  int x = it->x * TILE, y = it->y * TILE + ((frame_n / 10) % 2 ? -2 : 0);
+  if (it->tipo == 0) { /* caveira de cristal */
+    rect(x + 3, y + 2, 10, 9, C(170,245,255));
+    rect(x + 5, y + 5, 2, 3, C(20,60,90)); rect(x + 9, y + 5, 2, 3, C(20,60,90));
+    rect(x + 5, y + 11, 6, 3, C(140,220,240));
+    px(x + 4, y + 3, C(255,255,255));
+  } else if (it->tipo == 1) {
+    rect(x + 2, y + 3, 5, 5, C(255,80,110)); rect(x + 9, y + 3, 5, 5, C(255,80,110));
+    rect(x + 3, y + 7, 10, 4, C(255,80,110)); rect(x + 5, y + 11, 6, 3, C(230,50,90));
+    rect(x + 7, y + 14, 2, 2, C(230,50,90)); px(x + 4, y + 4, C(255,255,255));
+  } else { /* altar de poder */
+    rect(x, y + 12, 16, 4, C(150,130,90));
+    uint32_t c = it->id == 0 || it->id == 5 ? C(255,140,30) : it->id == 1 ? C(120,240,255) :
+                 it->id == 2 ? C(160,255,160) : it->id == 3 ? C(240,240,255) : C(200,140,255);
+    rect(x + 5, y, 6, 10, c); rect(x + 3, y + 3, 10, 5, c);
+    if ((frame_n / 8) % 2) rect(x + 7, y - 4, 2, 3, C(255,255,200));
+  }
+}
+static void hud(void) {
+  rect(0, 0, FB_W, 34, C(16,12,32));
+  for (int i = 0; i < hpmax; i++) {
+    int x = 8 + i * 13;
+    uint32_t c = i < hp ? C(255,80,110) : C(70,50,70);
+    rect(x, 8, 4, 4, c); rect(x + 6, 8, 4, 4, c);
+    rect(x + 1, 11, 8, 4, c); rect(x + 3, 15, 4, 3, c);
+  }
+  rect(8, 22, 9, 8, C(170,245,255)); rect(10, 24, 2, 2, C(20,60,90)); rect(13, 24, 2, 2, C(20,60,90));
+  char b[16]; snprintf(b, sizeof b, "X%d/6", caveiras);
+  texto(20, 23, 1, C(255,255,255), b);
+  const char *sigla[] = {"FOGO","DASH","PAREDE","NUVEM","MORCEGO","FOGO+"};
+  int x = 90;
+  for (int i = 0; i < 6; i++) if (poderes[i]) {
+    texto(x, 23, 1, C(255,230,150), sigla[i]);
+    x += texto_larg(1, sigla[i]) + 8;
+  }
+  if (aviso_t > 0) {
+    int w = texto_larg(1, aviso) + 12;
+    rect((FB_W - w) / 2, 200, w, 16, C(20,14,36));
+    texto_c(205, 1, C(255,240,190), aviso);
+  }
 }
 static void desenhar_jogo(void) {
-  fb_ret(0, 0, FB_W, FB_H, RGB(16, 12, 32));
-  desenhar_camada(0);
-  desenhar_camada(1);
-  for (int i = 1; i < MAX_ENT; i++) if (g_ent[i].vivo)
-    desenhar_frame_sprite(g_ent[i].sprite, (int)g_ent[i].x - g_camx,
-                          (int)g_ent[i].y + 16 - g_camy);
-  /* Akuji: frames originais do conjunto carregado (SPR_GROUND/AIR) */
-  int frame;
-  if (!g_chao) frame = g_face > 0 ? 15 : 5;
-  else if (g_vx != 0) frame = (g_face > 0 ? 10 : 0) + (g_frame / 8) % 3;
-  else frame = g_face > 0 ? 10 : 0;
-  if (!(g_invuln > 0 && (g_frame / 4) % 2))
-    desenhar_frame_sprite(frame, (int)g_px - g_camx, (int)g_py - g_camy);
-  for (int i = 0; i < 64; i++) if (g_tiros[i].vivo)
-    fb_ret((int)g_tiros[i].x - g_camx - 4, (int)g_tiros[i].y - g_camy - 4, 8, 8,
-           RGB(255, 150, 50));
-  desenhar_camada(2);
-  /* HUD */
-  int vidas = save_campo(0x11B4), vmax = save_campo(0x11B8);
-  for (int i = 0; i < vmax && i < 12; i++)
-    fb_ret(8 + i * 14, 8, 10, 10, i < vidas ? RGB(240, 60, 90) : RGB(80, 50, 70));
-  char hud[64];
-  snprintf(hud, sizeof hud, "MANA %d  TEMPO %d:%02d", save_campo(0x11C4),
-           save_campo(0x11BC) / 60, save_campo(0x11BC) % 60);
-  fb_texto(8, 24, 1, RGB(255, 255, 255), hud);
-  if (g_msg_t > 0) {
-    fb_ret(10, 196, 300, 34, RGB(20, 14, 40));
-    fb_texto_c(160, 208, 1, RGB(255, 240, 190), g_msg);
+  fundo(); desenhar_tiles();
+  for (int i = 0; i < NITENS; i++)
+    if (ITENS[i].sala == sala && !itens_pegos[i]) desenhar_item(&ITENS[i]);
+  for (int i = 0; i < nents; i++) if (ents[i].vivo) desenhar_inimigo(&ents[i]);
+  if (chefe_id >= 0) desenhar_chefe();
+  for (int i = 0; i < MAXT; i++) if (tiros[i].vivo) {
+    uint32_t c = tiros[i].do_jogador ? C(255,150,40) : C(180,120,255);
+    rect((int)tiros[i].x, (int)tiros[i].y, tiros[i].dano > 1 ? 10 : 7, 6, c);
+    rect((int)tiros[i].x + 2, (int)tiros[i].y + 1, 3, 3, C(255,240,180));
   }
-  if (g_dialogo_ativo) {
-    fb_ret(8, 168, 304, 64, RGB(24, 18, 48));
-    fb_ret(8, 168, 304, 3, RGB(255, 210, 80));
-    /* quebra simples em linhas de 48 caracteres */
-    char copia[1024]; snprintf(copia, sizeof copia, "%s", g_dialogo);
-    int linha = 0; char *p = copia;
-    while (*p && linha < 4) {
-      char trecho[52]; int n = 0;
-      while (p[n] && n < 48 && !(p[n] == '\\' && p[n+1] == 'n')) n++;
-      memcpy(trecho, p, n); trecho[n] = 0;
-      fb_texto(16, 178 + linha * 13, 1, RGB(255, 255, 255), trecho);
-      p += n;
-      if (p[0] == '\\' && p[1] == 'n') p += 2;
-      linha++;
-    }
-    if (g_dialogo_simnao) fb_texto(16, 218, 1, RGB(255, 240, 190), "SIM    NAO");
+  if (!(invuln > 0 && (frame_n / 3) % 2))
+    desenhar_akuji((int)px_ - 3, (int)py_ - 6, pdir, no_chao && fabsf(pvx) > 0.3f);
+  if (carga > 10) rect((int)px_ + (pdir > 0 ? 16 : -8), (int)py_ + 6, 8, 8, C(255,180,60));
+  hud();
+}
+
+/* ---------- logica ---------- */
+static void dano_jogador(int d) {
+  if (invuln > 0 || estado != EST_JOGO) return;
+  hp -= d; invuln = 70; som(3);
+  pvx = -pdir * 2.2f; pvy = -3.2f;
+  if (hp <= 0) { estado = EST_MORTE; som(7); musica(2); }
+}
+static void atirar(float x, float y, float vx, float vy, int dano, int do_jogador) {
+  for (int i = 0; i < MAXT; i++) if (!tiros[i].vivo) {
+    tiros[i] = (Tiro){x, y, vx, vy, 1, dano, do_jogador, 0}; return;
   }
 }
-static void desenhar_erro(void) {
-  fb_ret(0, 0, FB_W, FB_H, RGB(30, 16, 44));
-  fb_texto_c(160, 18, 2, RGB(255, 170, 205), "AKUJI THE DEMON");
-  fb_texto_c(160, 44, 1, RGB(255, 230, 160), "FALTAM OS ARQUIVOS ORIGINAIS NO SD");
-  int y = 70;
-  char copia[1024]; snprintf(copia, sizeof copia, "%s", g_erro);
-  char *save = NULL;
-  for (char *l = strtok_r(copia, "\n", &save); l && y < 210;
-       l = strtok_r(NULL, "\n", &save), y += 13)
-    fb_texto(14, y, 1, RGB(255, 255, 255), l);
-  fb_texto_c(160, 220, 1, RGB(200, 185, 230), "By DarknessMetal7");
-}
-static void desenhar_titulo(void) {
-  fb_ret(0, 0, FB_W, FB_H, RGB(26, 18, 52));
-  desenhar_camada(0); desenhar_camada(1);
-  fb_ret(0, 0, FB_W, 92, RGB(20, 14, 40));
-  fb_texto_c(160, 16, 3, RGB(255, 170, 205), "AKUJI");
-  fb_texto_c(160, 48, 2, RGB(255, 230, 160), "THE DEMON");
-  fb_texto_c(160, 76, 1, RGB(220, 210, 255), "JOGO ORIGINAL NO 3DS - PT-BR");
-  const char *opcoes[3] = {"NOVO JOGO", "CONTINUAR", "COMO JOGAR"};
-  for (int i = 0; i < 3; i++) {
-    if (i == g_menu) fb_ret(96, 128 + i * 26, 128, 20, RGB(90, 40, 110));
-    fb_texto_c(160, 134 + i * 26, 1, RGB(255, 255, 255), opcoes[i]);
-  }
-  fb_texto_c(160, 220, 1, RGB(200, 185, 230), "By DarknessMetal7");
-}
-static int g_ajuda = 0;
-static void desenhar_ajuda(void) {
-  fb_ret(0, 0, FB_W, FB_H, RGB(26, 18, 52));
-  fb_texto_c(160, 14, 2, RGB(255, 210, 240), "COMO JOGAR");
-  const char *linhas[] = {
-    "D-PAD/CIRCLE: ANDAR    A: PULAR",
-    "B/X: FOGO (APOS PEGAR O PODER)",
-    "TOQUE 2X NA DIRECAO: CORRER (DASH)",
-    "PULO NA PAREDE: WALLKICK (JUMP++)",
-    "SEGURE A CAINDO: PLANAR (BAT)",
-    "R NO AR: AVANCO AEREO (CLOUD)",
-    "CIMA NA PLACA/PORTA: INTERAGIR",
-    "ESTATUAS SALVAM O JOGO",
-    "RECUPERE OS PODERES E AS ALMAS",
-    "E DERROTE O HEROI QUE VIROU REI!",
-  };
-  for (int i = 0; i < 10; i++) fb_texto_c(160, 52 + i * 17, 1, RGB(255,255,255), linhas[i]);
-  fb_texto_c(160, 222, 1, RGB(255, 240, 190), "B: VOLTAR");
-}
-void motor_frame(Entrada in) {
-  g_frame++;
-  if (g_tela == TELA_ERRO) {
-    desenhar_erro();
-    snprintf(g_status, sizeof g_status,
-             "AKUJI THE DEMON 3DS\nFaltam arquivos originais.\nVeja a tela de cima\ne ponha os dados em\nsdmc:/akuji/");
-  } else if (g_ajuda) {
-    desenhar_ajuda();
-    if (in.cancela && !g_prev.cancela) g_ajuda = 0;
-  } else if (g_tela == TELA_TITULO) {
-    desenhar_titulo();
-    if (in.baixo && !g_prev.baixo) g_menu = (g_menu + 1) % 3;
-    if (in.cima && !g_prev.cima) g_menu = (g_menu + 2) % 3;
-    if ((in.confirma && !g_prev.confirma) || (in.pulo && !g_prev.pulo)) {
-      if (g_menu == 2) g_ajuda = 1;
-      else {
-        if (g_menu == 0) { save_novo(); carregar_estagio(0, 96, 115); }
-        else {
-          if (save_carregar() != 0) save_novo();
-          carregar_estagio(save_campo(0x11A0), save_campo(0x11A4), save_campo(0x11A8));
-          g_camx = save_campo(0x11AC); g_camy = save_campo(0x11B0);
-        }
-        g_tela = TELA_JOGO;
-        g_musica_pedido = 0;
+static void pegar_itens(void) {
+  for (int i = 0; i < NITENS; i++) {
+    if (ITENS[i].sala != sala || itens_pegos[i]) continue;
+    float ix = ITENS[i].x * TILE, iy = ITENS[i].y * TILE;
+    if (ITENS[i].tipo == 2 && ITENS[i].id == 1 && !chefes[0]) continue;
+    if (ITENS[i].tipo == 2 && ITENS[i].id == 4 && !chefes[1]) continue;
+    if (fabsf(px_ + 7 - (ix + 8)) < 16 && fabsf(py_ + 10 - (iy + 8)) < 20) {
+      itens_pegos[i] = 1;
+      if (ITENS[i].tipo == 0) {
+        caveiras++; hpmax += 1; hp = hpmax;
+        snprintf(aviso, sizeof aviso, "CAVEIRA DE CRISTAL! VIDA MAXIMA AUMENTOU!");
+        aviso_t = 170; som(5);
+      } else if (ITENS[i].tipo == 1) {
+        hp = hp + 3 > hpmax ? hpmax : hp + 3;
+        snprintf(aviso, sizeof aviso, "VIDA RECUPERADA!"); aviso_t = 90; som(4);
+      } else {
+        poderes[ITENS[i].id] = 1;
+        snprintf(aviso, sizeof aviso, "%s", PODER_NOME[ITENS[i].id]);
+        aviso_t = 220; som(5); estado = EST_PODER;
       }
     }
-    snprintf(g_status, sizeof g_status,
-             "AKUJI THE DEMON 3DS\nJogo original (Buster)\nrodando dos seus arquivos\nem sdmc:/akuji/\n\nA: escolher  D-Pad: menu\nBy DarknessMetal7");
-  } else if (g_tela == TELA_PAUSA) {
-    desenhar_jogo();
-    fb_ret(70, 80, 180, 80, RGB(22, 16, 46));
-    fb_texto_c(160, 96, 2, RGB(255,255,255), "PAUSA");
-    fb_texto_c(160, 128, 1, RGB(255,240,190), "START: CONTINUAR");
-    fb_texto_c(160, 144, 1, RGB(255,255,255), "SELECT: SALVAR E SAIR");
-    if (in.pausa && !g_prev.pausa) g_tela = TELA_JOGO;
-    if (in.cancela && !g_prev.cancela) {
-      save_set_campo(0x11A0, g_estagio);
-      save_set_campo(0x11A4, (int)g_px); save_set_campo(0x11A8, (int)g_py);
-      save_gravar(); g_tela = TELA_TITULO;
+  }
+}
+static void logica_chefe(void) {
+  if (chefe_id < 0) return;
+  chefe_t++;
+  float alvo = px_ > chefe_x ? 1 : -1;
+  if (chefe_id == 0) { /* golem: anda e pula esmagando */
+    chefe_vy += 0.35f;
+    if (chefe_t % 170 == 0) { chefe_vy = -7; chefe_vx = alvo * 1.6f; }
+    else if (chefe_y >= 166) chefe_vx = alvo * 0.45f;
+    chefe_x += chefe_vx; chefe_y += chefe_vy;
+    if (chefe_y > 166) { chefe_y = 166; chefe_vy = 0; chefe_vx = 0; som(8); }
+  } else if (chefe_id == 1) { /* mago: flutua e atira */
+    chefe_x += alvo * 0.35f;
+    chefe_y = 120 + sinf(frame_n * 0.04f) * 26;
+    if (chefe_t % 75 == 0)
+      atirar(chefe_x + 14, chefe_y + 16, alvo * 2.4f, (py_ - chefe_y) * 0.012f, 1, 0);
+    if (chefe_t % 260 == 0) chefe_x = px_ > 160 ? 50 : 240;
+  } else { /* heroi: avanca, pula, espada e tiros */
+    chefe_vy += 0.35f;
+    if (chefe_t % 130 == 0) { chefe_vy = -7.5f; chefe_vx = alvo * 2.0f; }
+    else if (chefe_y >= 164) chefe_vx = alvo * (chefe_hp < 14 ? 1.5f : 1.0f);
+    chefe_x += chefe_vx; chefe_y += chefe_vy;
+    if (chefe_y > 164) { chefe_y = 164; chefe_vy = 0; }
+    if (chefe_t % 95 == 0)
+      atirar(chefe_x + 16, chefe_y + 18, alvo * 3.0f, 0, 1, 0);
+  }
+  if (chefe_x < 20) chefe_x = 20;
+  if (chefe_x > 268) chefe_x = 268;
+  if (fabsf(px_ + 7 - (chefe_x + 18)) < 26 && fabsf(py_ + 10 - (chefe_y + 22)) < 34)
+    dano_jogador(1);
+}
+static void logica_jogo(Entrada in) {
+  int apertou_pulo = in.pulo && !ant.pulo;
+  int apertou_fogo = in.fogo && !ant.fogo;
+  int apertou_esp = in.especial && !ant.especial;
+  if (in.pausa && !ant.pausa) { estado = EST_PAUSA; return; }
+  if (in.cancela && !ant.cancela) { /* SELECT: salvar */
+    spawn_sala = sala; spawn_x = px_; spawn_y = py_; salvar();
+    snprintf(aviso, sizeof aviso, "JOGO SALVO!"); aviso_t = 100; som(4);
+  }
+  /* placa / estatua com cima */
+  const Sala *s = &SALAS[sala];
+  if (in.cima && !ant.cima) {
+    if (s->placa && s->placa_x >= 0 && fabsf(px_ - s->placa_x * TILE) < 22) {
+      snprintf(aviso, sizeof aviso, "%s", s->placa); aviso_t = 240; som(4);
     }
-  } else if (g_tela == TELA_FIM) {
-    fb_ret(0, 0, FB_W, FB_H, RGB(42, 10, 26));
-    fb_texto_c(160, 80, 2, RGB(255, 130, 160), "AKUJI CAIU...");
-    fb_texto_c(160, 130, 1, RGB(255,255,255), "A: VOLTAR AO TITULO");
-    if (in.confirma && !g_prev.confirma) g_tela = TELA_TITULO;
-  } else {
-    atualizar_jogo(in);
+    if (s->estatua_x >= 0 && fabsf(px_ - s->estatua_x * TILE) < 24) {
+      spawn_sala = sala; spawn_x = px_; spawn_y = py_; hp = hpmax; salvar();
+      snprintf(aviso, sizeof aviso, "ESTATUA: VIDA CHEIA E JOGO SALVO!");
+      aviso_t = 170; som(5);
+    }
+  }
+  /* dash com toque duplo */
+  int dir_in = in.dir ? 1 : in.esq ? -1 : 0;
+  if (dir_in && dir_in != (ant.dir ? 1 : ant.esq ? -1 : 0)) {
+    if (poderes[1] && dir_in == ultimo_toque_dir && frame_n - ultimo_toque_t < 16 && dash_cd <= 0) {
+      dash_t = 13; dash_cd = 34; pdir = dir_in; som(2);
+    }
+    ultimo_toque_dir = dir_in; ultimo_toque_t = frame_n;
+  }
+  if (dir_in) pdir = dir_in;
+  float vel = dash_t > 0 ? 4.6f : 2.1f;
+  pvx = dir_in * vel;
+  /* gravidade / planar */
+  float grav = 0.38f;
+  if (!no_chao && poderes[4] && in.pulo && pvy > 0.7f) grav = 0.05f, pvy = 0.7f;
+  pvy += grav;
+  if (pvy > 7) pvy = 7;
+  if (apertou_pulo) {
+    if (no_chao) { pvy = -7.6f; no_chao = 0; som(1); }
+    else if (poderes[2] && (colide(px_ - 2, py_, 14, 19) || colide(px_ + 2, py_, 14, 19))) {
+      pvy = -7.8f; pvx = colide(px_ - 2, py_, 14, 19) ? 3.4f : -3.4f;
+      pdir = pvx > 0 ? 1 : -1; som(1);
+      px_ += pvx * 2;
+    }
+  }
+  if (!in.pulo && pvy < -3) pvy = -3; /* pulo variavel */
+  if (apertou_esp && poderes[3] && !no_chao && ar_dash) {
+    ar_dash = 0; dash_t = 12; pvy = 0; pvx = pdir * 5.0f; som(2);
+  }
+  if (dash_t > 0) { pvx = pdir * (poderes[3] && !no_chao ? 5.0f : 4.6f); if (!no_chao) pvy = 0; }
+  /* fogo / carga */
+  if (fogo_cd > 0) fogo_cd--;
+  if (poderes[0]) {
+    if (in.fogo && poderes[5]) carga++;
+    if (apertou_fogo && fogo_cd <= 0 && !poderes[5]) {
+      atirar(px_ + (pdir > 0 ? 15 : -8), py_ + 7, pdir * 4.4f, 0, 1, 1);
+      fogo_cd = 16; som(0);
+    }
+    if (!in.fogo && ant.fogo && poderes[5] && fogo_cd <= 0) {
+      int forte = carga > 34;
+      atirar(px_ + (pdir > 0 ? 15 : -8), py_ + 7, pdir * (forte ? 5.4f : 4.4f), 0, forte ? 3 : 1, 1);
+      fogo_cd = 16; carga = 0; som(0);
+    }
+    if (!in.fogo) carga = 0;
+  }
+  /* mover X */
+  px_ += pvx;
+  if (colide(px_, py_, 14, 19)) {
+    while (colide(px_, py_, 14, 19)) px_ -= pvx > 0 ? 0.5f : -0.5f;
+  }
+  /* mover Y */
+  py_ += pvy; no_chao = 0;
+  if (colide(px_, py_, 14, 19)) {
+    while (colide(px_, py_, 14, 19)) py_ -= pvy > 0 ? 0.5f : -0.5f;
+    if (pvy > 0) { no_chao = 1; ar_dash = 1; }
+    pvy = 0;
+  }
+  if (dash_t > 0) dash_t--;
+  if (dash_cd > 0) dash_cd--;
+  if (invuln > 0) invuln--;
+  /* espinhos */
+  for (int i = 0; i < s->nesp; i++) {
+    Ret r = s->espinhos[i];
+    if (px_ + 12 > r.x * TILE && px_ + 2 < (r.x + r.w) * TILE &&
+        py_ + 19 > r.y * TILE + 6 && py_ < (r.y + 1) * TILE) {
+      dano_jogador(1);
+      py_ = 150; pvy = -5;
+    }
+  }
+  /* trocar de sala */
+  if (px_ <= 17 && VIZ[sala][0] >= 0 && chefe_id < 0) entrar_sala(VIZ[sala][0], 1);
+  else if (px_ >= FB_W - 31 && VIZ[sala][1] >= 0 && chefe_id < 0) entrar_sala(VIZ[sala][1], 0);
+  else if (py_ <= 17 && VIZ[sala][2] >= 0 && chefe_id < 0) entrar_sala(VIZ[sala][2], 3);
+  else if (py_ >= FB_H - 35 && VIZ[sala][3] >= 0 && chefe_id < 0) entrar_sala(VIZ[sala][3], 2);
+  if (px_ < 16) px_ = 16;
+  if (px_ > FB_W - 30) px_ = FB_W - 30;
+  if (py_ < 16) py_ = 16;
+  if (py_ > FB_H - 36 && VIZ[sala][3] < 0) {
+    if (sala == 9) { dano_jogador(1); px_ = 30; py_ = 150; pvx = pvy = 0; }
+    else py_ = FB_H - 36;
+  }
+  pegar_itens();
+  /* inimigos */
+  for (int i = 0; i < nents; i++) {
+    Ent *e = &ents[i];
+    if (!e->vivo) continue;
+    e->t++;
+    if (e->tipo == 0) { e->x += e->dir * 0.5f; if (fabsf(e->x - e->x0) > 42) e->dir = -e->dir; }
+    else if (e->tipo == 1) {
+      e->x += (px_ > e->x ? 0.65f : -0.65f);
+      e->y += ((py_ - 6) > e->y ? 0.4f : -0.4f) + sinf((frame_n + e->t) * 0.15f) * 0.5f;
+    } else if (e->tipo == 2) {
+      e->dir = px_ > e->x ? 1 : -1; e->x += e->dir * 0.55f;
+      if (e->t % 140 == 0 && fabsf(px_ - e->x) < 130)
+        atirar(e->x + 8, e->y + 8, e->dir * 2.2f, 0, 1, 0);
+    } else {
+      e->y += sinf((frame_n + e->t) * 0.06f) * 0.8f;
+      e->x += (px_ > e->x ? 0.3f : -0.3f);
+    }
+    if (fabsf(px_ + 7 - (e->x + 8)) < 15 && fabsf(py_ + 10 - (e->y + 10)) < 17)
+      dano_jogador(1);
+  }
+  logica_chefe();
+  /* tiros */
+  for (int i = 0; i < MAXT; i++) {
+    Tiro *t = &tiros[i];
+    if (!t->vivo) continue;
+    t->x += t->vx; t->y += t->vy; t->t++;
+    if (t->x < 8 || t->x > FB_W - 14 || t->y < 8 || t->y > FB_H - 14 || t->t > 110) { t->vivo = 0; continue; }
+    int tx = (int)((t->x + 4) / TILE), ty = (int)((t->y + 3) / TILE);
+    const Sala *ss = &SALAS[sala];
+    if (ss->vinha_x >= 0 && !vinha_queimada[sala] && tx == ss->vinha_x && t->do_jogador) {
+      vinha_queimada[sala] = 1; t->vivo = 0;
+      snprintf(aviso, sizeof aviso, "AS VINHAS QUEIMARAM!"); aviso_t = 130; som(6);
+      continue;
+    }
+    if (solido_tile(tx, ty) && ty < 14) { t->vivo = 0; continue; }
+    if (t->do_jogador) {
+      for (int j = 0; j < nents; j++) if (ents[j].vivo &&
+          fabsf(t->x - ents[j].x) < 18 && fabsf(t->y - ents[j].y) < 20) {
+        ents[j].hp -= t->dano; t->vivo = 0; som(8);
+        if (ents[j].hp <= 0) { ents[j].vivo = 0; som(6); }
+        break;
+      }
+      if (t->vivo && chefe_id >= 0 &&
+          fabsf(t->x - (chefe_x + 18)) < 30 && fabsf(t->y - (chefe_y + 22)) < 40) {
+        chefe_hp -= t->dano; t->vivo = 0; som(8);
+        if (chefe_hp <= 0) {
+          chefes[chefe_id] = 1; int id = chefe_id; chefe_id = -1; som(6);
+          if (id == 2) { estado = EST_VITORIA; musica(2); }
+          else {
+            snprintf(aviso, sizeof aviso, "CHEFE DERROTADO! O CAMINHO ABRIU!");
+            aviso_t = 200;
+          }
+        }
+      }
+    } else if (fabsf(t->x - px_) < 16 && fabsf(t->y - py_) < 20) {
+      t->vivo = 0; dano_jogador(1);
+    }
+  }
+  if (aviso_t > 0) aviso_t--;
+}
+
+void motor_frame(Entrada in) {
+  frame_n++;
+  if (estado == EST_TITULO) {
+    fundo(); desenhar_tiles();
+    rect(30, 34, 260, 92, C(24,16,44));
+    texto_c(48, 3, C(255,170,210), "AKUJI");
+    texto_c(76, 2, C(255,240,200), "THE DEMON 3DS");
+    texto_c(98, 1, C(200,220,255), "VERSAO REDESENHADA FIEL - PT-BR");
+    desenhar_akuji(152, 140, 1, 1);
+    if ((frame_n / 28) % 2) texto_c(182, 1, C(255,255,255), "APERTE A PARA COMECAR");
+    if (tem_save) texto_c(198, 1, C(170,245,255), "APERTE Y PARA CONTINUAR");
+    texto_c(212, 1, C(190,180,220), "BY DARKNESSMETAL7");
+    if (in.confirma && !ant.confirma) novo_jogo();
+    else if (in.especial && !ant.especial && tem_save) carregar();
+  } else if (estado == EST_INTRO) {
+    fundo(); desenhar_tiles();
+    rect(24, 40, 272, 130, C(20,14,40));
+    texto_c(54, 2, C(255,170,210), "AKUJI, O DEMONIO ROSA");
+    texto_c(84, 1, C(255,255,255), "O HEROI ROUBOU MEUS PODERES");
+    texto_c(98, 1, C(255,255,255), "E ME PRENDEU NESTE LABIRINTO.");
+    texto_c(116, 1, C(255,240,190), "ACHE AS 6 CAVEIRAS DE CRISTAL,");
+    texto_c(130, 1, C(255,240,190), "RECUPERE SEUS PODERES E FUJA!");
+    if ((frame_n / 28) % 2) texto_c(150, 1, C(170,245,255), "APERTE A");
+    desenhar_akuji(152, 190, 1, 0);
+    if (in.confirma && !ant.confirma) estado = EST_JOGO;
+  } else if (estado == EST_JOGO) {
+    logica_jogo(in);
     desenhar_jogo();
-    snprintf(g_status, sizeof g_status,
-             "AKUJI THE DEMON 3DS\nEstagio %d  Vidas %d/%d\nMana %d  Tempo %d:%02d\n\nA pular  B fogo  R avanco\nCima interagir  START pausa\nBy DarknessMetal7",
-             g_estagio, save_campo(0x11B4), save_campo(0x11B8),
-             save_campo(0x11C4), save_campo(0x11BC) / 60, save_campo(0x11BC) % 60);
+  } else if (estado == EST_PODER) {
+    desenhar_jogo();
+    rect(44, 84, 232, 64, C(24,16,48));
+    texto_c(96, 2, C(255,230,150), "NOVO PODER!");
+    texto_c(122, 1, C(255,255,255), aviso);
+    if (in.confirma && !ant.confirma) { estado = EST_JOGO; aviso_t = 0; }
+  } else if (estado == EST_PAUSA) {
+    desenhar_jogo();
+    rect(70, 60, 180, 110, C(20,14,40));
+    texto_c(74, 2, C(255,255,255), "PAUSA");
+    texto_c(104, 1, C(255,240,190), SALAS[sala].nome);
+    texto_c(122, 1, C(255,255,255), "START: CONTINUAR");
+    texto_c(138, 1, C(255,255,255), "SELECT: SALVAR");
+    texto_c(154, 1, C(170,245,255), "CAVEIRAS E PODERES NO HUD");
+    if (in.pausa && !ant.pausa) estado = EST_JOGO;
+    if (in.cancela && !ant.cancela) {
+      spawn_sala = sala; spawn_x = px_; spawn_y = py_; salvar();
+      snprintf(aviso, sizeof aviso, "JOGO SALVO!"); aviso_t = 100;
+    }
+  } else if (estado == EST_MORTE) {
+    fundo();
+    texto_c(80, 3, C(255,90,110), "AKUJI CAIU...");
+    texto_c(126, 1, C(255,255,255), "APERTE A PARA VOLTAR A ESTATUA");
+    desenhar_akuji(152, 160, 1, 0);
+    if (in.confirma && !ant.confirma) {
+      hp = hpmax; entrar_sala(spawn_sala, 0); px_ = spawn_x; py_ = spawn_y;
+      estado = EST_JOGO;
+    }
+  } else if (estado == EST_VITORIA) {
+    fundo(); desenhar_tiles();
+    rect(24, 36, 272, 140, C(24,16,48));
+    texto_c(50, 2, C(255,230,150), "AKUJI VENCEU!");
+    texto_c(80, 1, C(255,255,255), "O HEROI CAIU E OS PODERES");
+    texto_c(94, 1, C(255,255,255), "VOLTARAM PARA O DEMONIO ROSA.");
+    texto_c(112, 1, C(170,245,255), "O LABIRINTO FICOU PARA TRAS.");
+    texto_c(130, 1, C(255,240,190), "OBRIGADO POR JOGAR!");
+    texto_c(148, 1, C(190,180,220), "BY DARKNESSMETAL7");
+    desenhar_akuji(120, 190, 1, 1);
+    desenhar_akuji(186, 190, -1, 1);
+    if (in.confirma && !ant.confirma) estado = EST_TITULO;
   }
-  g_prev = in;
-}
-int motor_iniciar(const char *dir) {
-  snprintf(g_dir, sizeof g_dir, "%s", dir);
-  g_erro[0] = 0; g_tem_dados = 0;
-  char path[512]; int faltando = 0;
-  /* aceita sdmc:/akuji ou sdmc:/akuji/assets */
-  caminho(path, sizeof path, "bmp.qda");
-  if (!existe(path)) {
-    char alt[300]; snprintf(alt, sizeof alt, "%s/assets", dir);
-    char path2[512]; snprintf(path2, sizeof path2, "%s/bmp.qda", alt);
-    if (existe(path2)) snprintf(g_dir, sizeof g_dir, "%s", alt);
-  }
-  caminho(path, sizeof path, "bmp.qda");
-  if (qda_abrir(path) < 0) {
-    strcat(g_erro, "Nao achei bmp.qda\n");
-    faltando = 1;
-  }
-  caminho(path, sizeof path, "data/stage.dat");
-  if (!existe(path) || carregar_stage_dat() <= 0) {
-    strcat(g_erro, "Nao achei data/stage.dat\n");
-    faltando = 1;
-  }
-  caminho(path, sizeof path, "map/000.map");
-  if (!existe(path)) { strcat(g_erro, "Nao achei map/000.map\n"); faltando = 1; }
-  caminho(path, sizeof path, "data/ev000.dat");
-  if (!existe(path)) { strcat(g_erro, "Nao achei data/ev000.dat\n"); faltando = 1; }
-  if (faltando) {
-    char resto[512];
-    snprintf(resto, sizeof resto,
-             "\nPonha os arquivos ORIGINAIS\n"
-             "do jogo assim no SD:\n"
-             "sdmc:/akuji/bmp.qda\n"
-             "sdmc:/akuji/data/ (stage.dat,\n"
-             " surf/spr/ev*.dat, save.dat)\n"
-             "sdmc:/akuji/map/ (*.map)\n"
-             "sdmc:/akuji/midi/ e wav/\n"
-             "sdmc:/akuji/lang/ (pt.po)\n"
-             "Depois abra o jogo de novo.");
-    strcat(g_erro, resto);
-    g_tela = TELA_ERRO;
-    return -1;
-  }
-  /* idioma: en de base, pt por cima (traducao nossa) */
-  caminho(path, sizeof path, "lang/en.po"); lang_carregar_po(path);
-  caminho(path, sizeof path, "lang/pt.po"); lang_carregar_po(path);
-  save_novo();
-  carregar_estagio(0, 96, 115);
-  g_tem_dados = 1;
-  g_tela = TELA_TITULO;
-  return 0;
-}
-void motor_debug(char *buf, int cap) {
-  snprintf(buf, cap, "tela=%d estagio=%d px=%.0f py=%.0f vidas=%d dialogo=%d eventos=%d frames=%d",
-           g_tela, g_estagio, g_px, g_py, save_campo(0x11B4),
-           g_dialogo_ativo, g_eventos_n, g_frames_n);
+  ant = in;
 }
