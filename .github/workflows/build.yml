@@ -63,7 +63,7 @@ jobs:
         run: |
           ./bannertool makebanner -i banner.png -a banner.wav -o banner.bnr
           ./bannertool makesmdh -s "Akuji The Demon 3DS" -l "Akuji The Demon 3DS" -p "DarknessMetal7" -i icon.png -o icon.icn
-          ./makerom -f cia -o AkujiTheDemon3DS.cia -elf AkujiTheDemon3DS.elf -rsf app.rsf -icon icon.icn -banner banner.bnr -exefslogo -target t -romfs romfs
+          ./makerom -f romfs -o romfs.bin -romfs romfs && ./makerom -f cia -o AkujiTheDemon3DS.cia -elf AkujiTheDemon3DS.elf -rsf app.rsf -icon icon.icn -banner banner.bnr -exefslogo -target t -romfs romfs.bin
           ls -lh AkujiTheDemon3DS.cia
       - uses: actions/upload-artifact@v4
         with:
